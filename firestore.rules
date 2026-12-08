@@ -1,0 +1,38 @@
+rules_version = '2';
+// ملعب الشوكا — قواعد الأمان
+// انسخ الملف ده كله في: Firebase Console › Firestore Database › Rules › Publish
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+
+    // اسم المستخدم بتاع التطبيق: بيتسجل أول مرة بس ومحدش يغيّره من التطبيق
+    match /meta/setup {
+      allow read: if true;
+      allow create: if signedIn() && !exists(/databases/$(database)/documents/meta/setup);
+      allow update, delete: if false;
+    }
+
+    match /settings/{id}  { allow read, write: if signedIn(); }
+    match /bookings/{id}  { allow read, write: if signedIn(); }
+    match /slots/{id}     { allow read, write: if signedIn(); }
+    match /customers/{id} { allow read, write: if signedIn(); }
+    match /expenses/{id}  { allow read, write: if signedIn(); }
+
+    match /payments/{id} {
+      allow read, delete: if signedIn();
+      allow create: if signedIn() && request.resource.data.amount > 0;
+      allow update: if false;
+    }
+    match /activity/{id} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.by == request.auth.uid;
+      allow update, delete: if false;
+    }
+    // سلة المحذوفات: بيتحفظ فيها بس، ومحدش يمسح منها من التطبيق
+    match /trash/{id} {
+      allow read, create: if signedIn();
+      allow update, delete: if false;
+    }
+  }
+}

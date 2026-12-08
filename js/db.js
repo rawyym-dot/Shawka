@@ -1,0 +1,165 @@
+// ملعب الشوكا — طبقة البيانات (Firebase Auth + Firestore)
+// كل قسم في collection لوحده: bookings / customers / payments / expenses / slots / settings / users / activity / trash / meta
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import {
+  getAuth, onAuthStateChanged, signInAnonymously, signOut, setPersistence, browserLocalPersistence
+} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import {
+  initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
+  collection, doc, onSnapshot, setDoc, addDoc, updateDoc, getDoc, runTransaction,
+  serverTimestamp, writeBatch, query, orderBy, limit
+} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { firebaseConfig } from './firebase-config.js';
+
+export const configured = !String(firebaseConfig.apiKey || '').startsWith('PUT_');
+
+let app, auth, db;
+if (configured) {
+  app = initializeApp(firebaseConfig);
+  auth = getAuth(app);
+  setPersistence(auth, browserLocalPersistence).catch(() => {});
+  try {
+    db = initializeFirestore(app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) });
+  } catch (e) {
+    db = initializeFirestore(app, {});
+  }
+}
+
+// دخول بسيط: اسم مستخدم واحد للتطبيق كله، من غير كلمة سر
+// (Firebase بيعمل دخول مجهول في الخلفية عشان قواعد الأمان تشتغل)
+export const cleanUser = (u) => String(u || '').trim().toLowerCase();
+export const validUsername = (u) => cleanUser(u).length >= 2 && cleanUser(u).length <= 30;
+
+export function onAuth(cb) { return onAuthStateChanged(auth, cb); }
+export function logout() { return signOut(auth); }
+
+export async function getSetup() {
+  const s = await getDoc(doc(db, 'meta', 'setup'));
+  return s.exists() ? s.data() : null;
+}
+
+export class WrongUser extends Error { constructor() { super('wrong-user'); this.code = 'wrong-user'; } }
+
+export async function enter(username) {
+  const u = cleanUser(username);
+  const setup = await getSetup();
+  if (setup && cleanUser(setup.username) !== u) throw new WrongUser();
+  await signInAnonymously(auth);
+  if (!setup) await setDoc(doc(db, 'meta', 'setup'), { username: u, at: serverTimestamp() });
+  return u;
+}
+
+// ===== الاستماع المباشر =====
+export function listenAll(handlers) {
+  const unsubs = [];
+  const map = (snap) => snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  const on = (ref, key) => unsubs.push(onSnapshot(ref, (snap) => handlers[key](map(snap), snap.metadata), (err) => handlers.error && handlers.error(key, err)));
+  on(collection(db, 'bookings'), 'bookings');
+  on(collection(db, 'customers'), 'customers');
+  on(collection(db, 'payments'), 'payments');
+  on(collection(db, 'expenses'), 'expenses');
+  on(query(collection(db, 'activity'), orderBy('atMs', 'desc'), limit(80)), 'activity');
+  unsubs.push(onSnapshot(doc(db, 'settings', 'main'), (s) => handlers.settings(s.exists() ? s.data() : null), (err) => handlers.error && handlers.error('settings', err)));
+  return () => unsubs.forEach(u => u());
+}
+
+const stamp = (me) => ({ updatedAt: serverTimestamp(), updatedBy: me.id, updatedByName: me.name });
+
+export function logActivity(me, type, text, extra = {}) {
+  return addDoc(collection(db, 'activity'), { type, text, by: me.id, byName: me.name, at: serverTimestamp(), atMs: Date.now(), ...extra }).catch(() => {});
+}
+
+// ===== الحجوزات (مع قفل الساعات لمنع الحجز المزدوج) =====
+const slotId = (date, h) => `${date}_${h}`;
+
+export class SlotConflict extends Error { constructor(h) { super('conflict'); this.hour = h; } }
+
+export async function saveBooking(me, data, existing) {
+  const ref = existing ? doc(db, 'bookings', existing.id) : doc(collection(db, 'bookings'));
+  const newHours = [];
+  for (let i = 0; i < data.hours; i++) newHours.push(data.start + i);
+  const oldHours = [];
+  if (existing && existing.status !== 'cancelled') for (let i = 0; i < existing.hours; i++) oldHours.push(existing.start + i);
+
+  await runTransaction(db, async (tx) => {
+    const reads = await Promise.all(newHours.map(h => tx.get(doc(db, 'slots', slotId(data.date, h)))));
+    reads.forEach((s, i) => {
+      if (s.exists() && s.data().bookingId !== ref.id) throw new SlotConflict(newHours[i]);
+    });
+    // فك الساعات القديمة اللي مش داخلة في الميعاد الجديد
+    if (existing) {
+      oldHours.forEach(h => {
+        if (!(existing.date === data.date && newHours.includes(h))) tx.delete(doc(db, 'slots', slotId(existing.date, h)));
+      });
+    }
+    newHours.forEach(h => tx.set(doc(db, 'slots', slotId(data.date, h)), { bookingId: ref.id, date: data.date, h }));
+    if (existing) tx.update(ref, { ...data, status: 'active', ...stamp(me) });
+    else tx.set(ref, { ...data, status: 'active', createdAt: serverTimestamp(), createdAtMs: Date.now(), createdBy: me.id, createdByName: me.name, ...stamp(me) });
+  });
+  return ref.id;
+}
+
+export async function cancelBooking(me, b, reason) {
+  const batch = writeBatch(db);
+  for (let i = 0; i < b.hours; i++) batch.delete(doc(db, 'slots', slotId(b.date, b.start + i)));
+  batch.update(doc(db, 'bookings', b.id), { status: 'cancelled', cancelReason: reason || '', cancelledAtMs: Date.now(), ...stamp(me) });
+  await batch.commit();
+}
+
+// حذف نهائي (للمدير): بينقل الحجز ودفعاته لسلة المحذوفات الأول
+export async function deleteBooking(me, b, payments) {
+  const batch = writeBatch(db);
+  const { id, ...rest } = b;
+  batch.set(doc(collection(db, 'trash')), { kind: 'booking', refId: id, data: rest, payments: payments.map(({ id: pid, ...p }) => ({ id: pid, ...p })), deletedBy: me.id, deletedByName: me.name, deletedAtMs: Date.now() });
+  if (b.status !== 'cancelled') for (let i = 0; i < b.hours; i++) batch.delete(doc(db, 'slots', slotId(b.date, b.start + i)));
+  payments.forEach(p => batch.delete(doc(db, 'payments', p.id)));
+  batch.delete(doc(db, 'bookings', id));
+  await batch.commit();
+}
+
+// ===== الدفعات =====
+export function addPayment(me, p) {
+  return addDoc(collection(db, 'payments'), { ...p, createdAt: serverTimestamp(), createdAtMs: Date.now(), createdBy: me.id, createdByName: me.name });
+}
+export async function deletePayment(me, p) {
+  const batch = writeBatch(db);
+  const { id, ...rest } = p;
+  batch.set(doc(collection(db, 'trash')), { kind: 'payment', refId: id, data: rest, deletedBy: me.id, deletedByName: me.name, deletedAtMs: Date.now() });
+  batch.delete(doc(db, 'payments', id));
+  await batch.commit();
+}
+
+// ===== العملاء =====
+export async function addCustomer(me, c) {
+  const ref = await addDoc(collection(db, 'customers'), { ...c, vipManual: null, createdAt: serverTimestamp(), createdAtMs: Date.now(), createdBy: me.id, ...stamp(me) });
+  return ref.id;
+}
+export function updateCustomer(me, id, patch) { return updateDoc(doc(db, 'customers', id), { ...patch, ...stamp(me) }); }
+export async function deleteCustomer(me, c) {
+  const batch = writeBatch(db);
+  const { id, ...rest } = c;
+  batch.set(doc(collection(db, 'trash')), { kind: 'customer', refId: id, data: rest, deletedBy: me.id, deletedByName: me.name, deletedAtMs: Date.now() });
+  batch.delete(doc(db, 'customers', id));
+  await batch.commit();
+}
+
+// ===== المصاريف =====
+export function addExpense(me, e) { return addDoc(collection(db, 'expenses'), { ...e, createdAt: serverTimestamp(), createdAtMs: Date.now(), createdBy: me.id, createdByName: me.name }); }
+export function updateExpense(me, id, patch) { return updateDoc(doc(db, 'expenses', id), { ...patch, ...stamp(me) }); }
+export async function deleteExpense(me, e) {
+  const batch = writeBatch(db);
+  const { id, ...rest } = e;
+  batch.set(doc(collection(db, 'trash')), { kind: 'expense', refId: id, data: rest, deletedBy: me.id, deletedByName: me.name, deletedAtMs: Date.now() });
+  batch.delete(doc(db, 'expenses', id));
+  await batch.commit();
+}
+
+// ===== الإعدادات والمستخدمين =====
+export function saveSettings(me, s) { return setDoc(doc(db, 'settings', 'main'), { ...s, ...stamp(me) }, { merge: true }); }
+export async function linkBookings(me, ids, customerId) {
+  for (let i = 0; i < ids.length; i += 400) {
+    const batch = writeBatch(db);
+    ids.slice(i, i + 400).forEach(id => batch.update(doc(db, 'bookings', id), { customerId }));
+    await batch.commit();
+  }
+}
