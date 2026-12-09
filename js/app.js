@@ -2,7 +2,7 @@
 import * as L from './logic.js';
 import * as DB from './db.js';
 
-const VERSION = '1.1.1';
+const VERSION = '1.1.2';
 const root = document.getElementById('app');
 const sheetRoot = document.getElementById('sheet-root');
 const toastRoot = document.getElementById('toast-root');
@@ -951,8 +951,10 @@ document.addEventListener('submit', async (e) => {
   const u = val('lgUser');
   if (!DB.validUsername(u)) return toast('اكتب اسم المستخدم', true);
   const btn = document.getElementById('lgBtn'); btn.disabled = true;
-  try { const name = await DB.enter(u); ls.set('username', name); }
-  catch (err) { btn.disabled = false; toast(err.code === 'wrong-user' ? 'اسم المستخدم غلط' : errMsg(err), true); }
+  // لازم الاسم يتحفظ قبل الدخول، عشان Firebase بيبلّغ بالدخول على طول
+  ls.set('username', DB.cleanUser(u));
+  try { await DB.enter(u); }
+  catch (err) { ls.set('username', ''); btn.disabled = false; toast(err.code === 'wrong-user' ? 'اسم المستخدم غلط' : errMsg(err), true); }
 });
 window.addEventListener('online', () => { S.online = true; render(); });
 window.addEventListener('offline', () => { S.online = false; render(); });
