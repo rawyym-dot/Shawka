@@ -60,6 +60,7 @@ export function listenAll(handlers) {
   on(collection(db, 'payments'), 'payments');
   on(collection(db, 'expenses'), 'expenses');
   on(query(collection(db, 'activity'), orderBy('atMs', 'desc'), limit(80)), 'activity');
+  unsubs.push(onSnapshot(doc(db, 'settings', 'reads'), (s) => handlers.reads && handlers.reads(s.exists() ? (s.data().ids || {}) : {}), () => {}));
   unsubs.push(onSnapshot(doc(db, 'settings', 'main'), (s) => handlers.settings(s.exists() ? s.data() : null), (err) => handlers.error && handlers.error('settings', err)));
   return () => unsubs.forEach(u => u());
 }
@@ -75,7 +76,7 @@ const slotId = (date, h) => `${date}_${h}`;
 
 export class SlotConflict extends Error { constructor(h) { super('conflict'); this.hour = h; } }
 
-export async function saveBooking(me, data, existing) {
+export async function saveBooking(me, data, existing, payment) {
   const ref = existing ? doc(db, 'bookings', existing.id) : doc(collection(db, 'bookings'));
   // كل نص ساعة ليها قفل لوحدها، فمستحيل حجزين يركبوا على بعض حتى لو اتسجلوا في نفس اللحظة
   const newHours = stepsOf(data.start, data.hours);
@@ -95,6 +96,8 @@ export async function saveBooking(me, data, existing) {
     newHours.forEach(h => tx.set(doc(db, 'slots', slotId(data.date, h)), { bookingId: ref.id, date: data.date, h }));
     if (existing) tx.update(ref, { ...data, status: 'active', ...stamp(me) });
     else tx.set(ref, { ...data, status: 'active', createdAt: serverTimestamp(), createdAtMs: Date.now(), createdBy: me.id, createdByName: me.name, ...stamp(me) });
+    // العربون بيتسجل في نفس العملية عشان التأكيد يبقى رحلة واحدة للسيرفر
+    if (payment) tx.set(doc(collection(db, 'payments')), { ...payment, bookingId: ref.id, createdAt: serverTimestamp(), createdAtMs: Date.now(), createdBy: me.id, createdByName: me.name });
   });
   return ref.id;
 }
@@ -155,6 +158,9 @@ export async function deleteExpense(me, e) {
 }
 
 // ===== الإعدادات والمستخدمين =====
+// التنبيهات المقروءة متشاركة بين كل الأجهزة
+export function markReads(map) { return setDoc(doc(db, 'settings', 'reads'), { ids: map }, { merge: true }); }
+export function replaceReads(map) { return setDoc(doc(db, 'settings', 'reads'), { ids: map }); }
 export function saveSettings(me, s) { return setDoc(doc(db, 'settings', 'main'), { ...s, ...stamp(me) }, { merge: true }); }
 export async function linkBookings(me, ids, customerId) {
   for (let i = 0; i < ids.length; i += 400) {

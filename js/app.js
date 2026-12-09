@@ -2,7 +2,7 @@
 import * as L from './logic.js';
 import * as DB from './db.js';
 
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const root = document.getElementById('app');
 const sheetRoot = document.getElementById('sheet-root');
 const toastRoot = document.getElementById('toast-root');
@@ -197,6 +197,7 @@ function loginView() {
   const setup = !S.setupDone;
   return `<div class="login"><header class="hero">${pitchLines}<div class="logo">ش</div><div class="hero-title">ملعب الشوكا</div><div class="hero-sub">${setup ? 'أول تشغيل — اختار اسم المستخدم بتاع التطبيق' : 'إدارة الحجوزات والحسابات'}</div></header>
   <form class="login-card" data-form="enter">
+    <div class="field"><label for="lgName">اسمك (عشان يبان مين سجّل إيه)</label><input class="input" id="lgName" autocomplete="name" placeholder="مثلاً: محمد" value="${esc(ls.get('deviceName', ''))}"></div>
     <div class="field"><label for="lgUser">اسم المستخدم</label><input class="input" id="lgUser" autocapitalize="none" autocomplete="username" required placeholder="مثلاً: shouka"></div>
     ${setup ? '<div class="small muted" style="margin-bottom:10px">الاسم ده هو اللي هتدخلوا بيه كلكم بعد كده.</div>' : ''}
     <button class="btn primary block" type="submit" id="lgBtn">دخول</button>
@@ -620,6 +621,8 @@ async function nbSave(btn) {
   if (!L.isFree(nb.date, p.start, p.hours, nbOthers(), s)) return toast('الوقت ده اتحجز، ارجع واختار وقت تاني', true);
   if (!S.online) return toast('تأكيد الحجز محتاج إنترنت عشان نتأكد إن الميعاد محدش حجزه', true);
   btn.disabled = true;
+  const oldLabel = btn.innerHTML;
+  btn.innerHTML = '<span class="bspin"></span> بيأكد الحجز...';
   try {
     let customerId = nb.customerId || null;
     if (!customerId && cPhone) { const same = vips().find(c => normPhone(c.phone) && normPhone(c.phone) === normPhone(cPhone)); if (same) customerId = same.id; }
@@ -631,15 +634,15 @@ async function nbSave(btn) {
       manualPrice: !!nb.manual, priceSnapshot: { dayPrice: s.dayPrice, nightPrice: s.nightPrice, dayStart: s.dayStart, dayEnd: s.dayEnd },
       customerId, customerName: cName, phone: cPhone, notes: nb.notes.trim(),
     };
-    const id = await DB.saveBooking(me, data, ex);
-    if (paidNow > 0) await DB.addPayment(me, { bookingId: id, customerId, amount: paidNow, method: nb.method, date: calToday(), note: nb.payMode === 'full' ? 'دفع كامل' : 'عربون' });
+    const payment = paidNow > 0 ? { customerId, amount: paidNow, method: nb.method, date: calToday(), note: nb.payMode === 'full' ? 'دفع كامل' : 'عربون' } : null;
+    const id = await DB.saveBooking(me, data, ex, payment);
     DB.logActivity(me, ex ? 'booking_edit' : 'booking_new', `${me.name} ${ex ? 'عدّل حجز' : 'ضاف حجز'}: ${cName} · ${L.fmtShortDate(data.date)} ${L.fmtRange(data.start, data.hours)}`, { bookingId: id });
     if (!ex && !customerId && countBefore + 1 === Number(s.vipThreshold)) DB.logActivity(me, 'vip', `${cName} حجز ${s.vipThreshold} مرات — تضيفه للمميزين؟`, { personKey: key, detail: 'من صفحة العملاء تقدر تضيفه بدوسة' });
     S.date = nb.date; S.nb = null; S.view = 'home';
     render();
     toast(ex ? 'اتحفظ التعديل' : 'اتسجل الحجز ✓');
   } catch (e) {
-    btn.disabled = false;
+    btn.disabled = false; btn.innerHTML = oldLabel;
     if (e instanceof DB.SlotConflict) { nb.step = 1; nb.sel = []; render(); }
     toast(errMsg(e), true);
   }
@@ -849,7 +852,7 @@ function reportsView() {
 }
 
 // ===== الإعدادات =====
-function notifPrefs() { return { ...S.settings.notify, ...ls.get('notify', {}) }; }
+function notifPrefs() { return { ...S.settings.notify }; }
 function hourSelect(id, val) { let o = ''; for (let h = 0; h < 24; h++) o += `<option value="${h}" ${Number(val) === h ? 'selected' : ''}>${L.fmtHour(h)}</option>`; return `<select id="${id}">${o}</select>`; }
 function settingsView() {
   const s = S.settings, pr = notifPrefs();
@@ -867,20 +870,29 @@ function settingsView() {
     <div class="grid2"><div class="field"><label for="sVip">اقترح تضيفه للمميزين بعد (حجز)</label><input class="input" id="sVip" inputmode="numeric" value="${esc(s.vipThreshold)}"></div><div class="field"><label for="sRemind">تنبيه قبل الحجز (دقيقة)</label><input class="input" id="sRemind" inputmode="numeric" value="${esc(s.remindBefore)}"></div></div>
     <div class="grid2"><div class="field"><label for="sName">اسم الملعب</label><input class="input" id="sName" value="${esc(s.stadiumName)}"></div><div class="field"><label for="sCur">العملة</label><input class="input" id="sCur" value="${esc(s.currency)}"></div></div>
     <button class="btn primary block" data-a="saveSettings">حفظ الإعدادات</button></div>` : ''}
-  <div class="card"><h3>التنبيهات على الجهاز ده</h3>
+  <div class="card"><h3>التنبيهات</h3><div class="small muted" style="margin-bottom:6px">الاختيارات دي متشاركة بين كل الموبايلات. إشعارات الموبايل نفسها لازم تتفعّل على كل جهاز لوحده.</div>
     ${perm !== 'granted' && perm !== 'unsupported' ? `<button class="btn dark block" style="margin-bottom:8px" data-a="enableNotif">${I.bell(20)}تفعيل إشعارات الموبايل</button>` : perm === 'granted' ? '<div class="small" style="color:var(--g700);margin-bottom:4px">✓ إشعارات الموبايل شغالة</div>' : '<div class="small muted">الجهاز ده مش بيدعم الإشعارات</div>'}
     ${nt.map(([k, l]) => `<div class="sw-row"><span>${l}</span><button class="switch" role="switch" aria-checked="${!!pr[k]}" data-a="toggleNotif" data-k="${k}" aria-label="${l}"></button></div>`).join('')}
   </div>
   ${isAdmin() ? `<div class="card"><h3>بنود المصاريف</h3><div class="chips">${s.expenseCategories.map((c, i) => `<span class="chip" style="display:inline-flex;align-items:center;gap:6px">${esc(c)}<button data-a="delCat" data-i="${i}" aria-label="مسح ${esc(c)}" style="border:none;background:none;padding:0;color:var(--red);display:flex">${I.close(14)}</button></span>`).join('')}</div>
     <div class="row" style="margin-top:10px"><input class="input" id="newCat" placeholder="بند جديد"><button class="btn dark sm" data-a="addCat">إضافة</button></div></div>
   <div class="card"><h3>نسخة احتياطية</h3><div class="small muted" style="margin-bottom:8px">نزّل ملف فيه كل البيانات (حجوزات، عملاء، دفعات، مصاريف). البيانات المتمسحة بتتحفظ كمان في سلة المحذوفات على Firebase.</div><button class="btn ghost block" data-a="backup">${I.download()}تنزيل نسخة دلوقتي</button></div>` : ''}
-  <div class="card"><h3>الدخول</h3><div class="small muted" style="margin-bottom:8px">داخل باسم: <b>${esc(S.me ? S.me.name : '')}</b></div><button class="btn danger block" data-a="logout">${I.logout()}خروج</button></div>
+  <div class="card"><h3>الدخول</h3><div class="field"><label for="devName">اسمك على الموبايل ده (بيظهر في النشاط)</label><div class="row"><input class="input" id="devName" value="${esc(S.me ? S.me.name : '')}"><button class="btn dark sm" data-a="saveDevName">حفظ</button></div></div><button class="btn danger block" data-a="logout">${I.logout()}خروج</button></div>
   <div class="small muted" style="text-align:center;margin:14px 0">ملعب الشوكا · إصدار ${VERSION}</div>
   </div></div>`;
 }
 // ===== التنبيهات =====
-function isRead(id) { return (S._read || (S._read = new Set(ls.get('read', [])))).has(id); }
-function markRead(ids) { isRead(''); ids.forEach(i => S._read.add(i)); ls.set('read', [...S._read].slice(-500)); }
+// المقروء متسجّل على Firebase، فلو قريت تنبيه على موبايل بيتعلّم مقروء على كل الأجهزة
+function isRead(id) { return !!(S.reads && S.reads[id]); }
+function markRead(ids) {
+  S.reads = S.reads || {};
+  const add = {};
+  ids.forEach(i => { if (!S.reads[i]) { S.reads[i] = Date.now(); add[i] = S.reads[i]; } });
+  if (!Object.keys(add).length) return;
+  const all = Object.entries(S.reads);
+  if (all.length > 400) { const keep = Object.fromEntries(all.sort((a, b) => b[1] - a[1]).slice(0, 300)); S.reads = keep; DB.replaceReads(keep).catch(() => {}); }
+  else DB.markReads(add).catch(() => {});
+}
 function computeAlerts() {
   if (!S.me) return [];
   const s = S.settings, pr = notifPrefs(), now = Date.now(), out = [], td = today();
@@ -907,18 +919,24 @@ function computeAlerts() {
   return out.sort((a, b) => b.at - a.at);
 }
 const ALERT_ICON = { upcoming: ['var(--gold-bg)', 'var(--gold-text)', 'clock'], ended: ['var(--g100)', 'var(--g700)', 'check'], unpaid: ['var(--red-bg)', 'var(--red)', 'wallet'], team: ['var(--blue-bg)', 'var(--blue)', 'userPlus'], vip: ['var(--gold-bg)', 'var(--gold-text)', 'star'], summary: ['rgba(255,255,255,.14)', 'var(--gold)', 'chart'] };
+function activityView() {
+  const ic = { booking_new: ['var(--g100)', 'var(--g700)', 'plus'], booking_edit: ['var(--blue-bg)', 'var(--blue)', 'edit'], booking_cancel: ['var(--red-bg)', 'var(--red)', 'ban'], payment: ['var(--gold-bg)', 'var(--gold-text)', 'money'], expense: ['var(--red-bg)', 'var(--red)', 'wallet'], settings: ['var(--soft)', 'var(--muted)', 'gear'], vip: ['var(--gold-bg)', 'var(--gold-text)', 'star'], vip_add: ['var(--gold-bg)', 'var(--gold-text)', 'star'] };
+  return S.activity.length ? S.activity.map(a => { const [bg, fg, i] = ic[a.type] || ['var(--soft)', 'var(--muted)', 'bell']; return `<button class="alert" ${a.bookingId ? `data-a="openBooking" data-id="${esc(a.bookingId)}"` : ''}><span class="ico" style="background:${bg};color:${fg}">${(I[i] || I.bell)(18)}</span><div style="flex:1;min-width:0"><div class="t" style="font-weight:600">${esc(a.text)}</div></div><time>${a.atMs ? agoText(a.atMs) : ''}</time></button>`; }).join('') : `<div class="empty">${I.list(40)}<div>لسه مفيش نشاط</div></div>`;
+}
 function alertsView() {
+  if (S.alertTab === 'log') return `<div class="screen">${compactHero('التنبيهات', '', '', 'goHome')}<div class="section">${alertTabs()}<div class="list">${activityView()}</div></div></div>`;
   const al = S.alerts, td = L.parseYmd(calToday()).getTime();
   const todays = al.filter(a => a.at >= td), older = al.filter(a => a.at < td);
   const item = (a) => { const [bg, fg, ic] = ALERT_ICON[a.kind]; return `<button class="alert ${a.kind === 'summary' ? 'dark' : ''} ${isRead(a.id) ? '' : 'unread'}" data-a="openAlert" data-id="${esc(a.id)}"><span class="ico" style="background:${bg};color:${fg}">${I[ic](20)}</span><div style="flex:1;min-width:0"><div class="t">${esc(a.title)}</div>${a.sub ? `<div class="s">${esc(a.sub)}</div>` : ''}</div><time>${agoText(a.at)}</time></button>`; };
   return `<div class="screen">${compactHero('التنبيهات', '', al.length ? '<button class="link-btn" style="color:var(--gold)" data-a="readAll">تعليم الكل كمقروء</button>' : '', 'goHome')}
-  <div class="section"><div class="list">
+  <div class="section">${alertTabs()}<div class="list">
     ${todays.length ? '<div class="small muted" style="font-weight:800">النهارده</div>' + todays.map(item).join('') : ''}
     ${older.length ? '<div class="small muted" style="font-weight:800;margin-top:6px">قبل كده</div>' + older.map(item).join('') : ''}
     ${!al.length ? `<div class="empty">${I.bell(40)}<div>مفيش تنبيهات دلوقتي</div></div>` : ''}
   </div></div></div>`;
 }
 
+function alertTabs() { return `<div class="seg" style="margin-bottom:12px">${[['alerts', 'التنبيهات'], ['log', 'كل النشاط']].map(([k, l]) => `<button data-a="alertTab" data-t="${k}" aria-pressed="${(S.alertTab || 'alerts') === k}">${l}</button>`).join('')}</div>`; }
 let firstAlertPass = true;
 function tickAlerts() {
   const prevUnread = S.alerts.filter(a => !isRead(a.id)).length;
@@ -1015,12 +1033,10 @@ const A = {
     const amt = S.sheet.amt === 'other' ? Number(val('payOther')) : Number(S.sheet.amt);
     if (!amt || amt <= 0) return toast('اختار أو اكتب المبلغ', true);
     if (amt > ps.remaining) return toast(`المبلغ أكبر من الباقي (${money(ps.remaining)})`, true);
-    el.disabled = true;
-    try {
-      await DB.addPayment(S.me, { bookingId: b.id, customerId: b.customerId, amount: amt, method: S.sheet.method || 'cash', date: calToday(), note: amt === ps.remaining ? 'تكملة الحساب' : 'دفعة' });
-      DB.logActivity(S.me, 'payment', `${S.me.name} سجّل دفعة ${money(amt)} من ${nameOf(b)}`, { bookingId: b.id });
-      S.sheet.amt = null; toast('اتسجلت الدفعة ✓');
-    } catch (e) { el.disabled = false; toast(errMsg(e), true); }
+    // بيظهر على طول، والرفع للسيرفر بيكمل في الخلفية
+    DB.addPayment(S.me, { bookingId: b.id, customerId: b.customerId, amount: amt, method: S.sheet.method || 'cash', date: calToday(), note: amt === ps.remaining ? 'تكملة الحساب' : 'دفعة' }).catch(e => toast(errMsg(e), true));
+    DB.logActivity(S.me, 'payment', `${S.me.name} سجّل دفعة ${money(amt)} من ${nameOf(b)}`, { bookingId: b.id });
+    S.sheet.amt = null; toast('اتسجلت الدفعة');
   },
   delPayment: async (d) => {
     const p = S.payments.find(x => x.id === d.id); if (!p) return;
@@ -1032,7 +1048,9 @@ const A = {
     const b = S.bookings.find(x => x.id === d.id); if (!b) return;
     const reason = prompt(`إلغاء حجز ${nameOf(b)}؟\nاكتب السبب (اختياري):`, '');
     if (reason === null) return;
-    try { await DB.cancelBooking(S.me, b, reason); DB.logActivity(S.me, 'booking_cancel', `${S.me.name} لغى حجز ${nameOf(b)} · ${L.fmtShortDate(b.date)} ${L.fmtRange(b.start, b.hours)}`, { bookingId: b.id }); toast('اتلغى الحجز والميعاد بقى فاضي'); } catch (e) { toast(errMsg(e), true); }
+    DB.cancelBooking(S.me, b, reason).catch(e => toast(errMsg(e), true));
+    DB.logActivity(S.me, 'booking_cancel', `${S.me.name} لغى حجز ${nameOf(b)} · ${L.fmtShortDate(b.date)} ${L.fmtRange(b.start, b.hours)}`, { bookingId: b.id });
+    toast('اتلغى الحجز والميعاد بقى فاضي');
   },
   deleteBooking: async (d) => {
     const b = S.bookings.find(x => x.id === d.id); if (!b) return;
@@ -1051,7 +1069,7 @@ const A = {
   },
   saveCustomer: async (d) => {
     const name = val('cName'); if (!name) return toast('الاسم مينفعش يبقى فاضي', true);
-    try { await DB.updateCustomer(S.me, d.id, { name, phone: val('cPhone'), notes: val('cNotes') }); toast('اتحفظ'); renderSheet(); } catch (e) { toast(errMsg(e), true); }
+    DB.updateCustomer(S.me, d.id, { name, phone: val('cPhone'), notes: val('cNotes') }).catch(e => toast(errMsg(e), true)); toast('اتحفظ');
   },
   unVip: async (d) => {
     const c = custById(d.id); if (!c || !confirm(`تشيل ${c.name} من المميزين؟\n(حجوزاته القديمة هتفضل زي ما هي)`)) return;
@@ -1080,12 +1098,9 @@ const A = {
     const q = S.qe || {};
     const amount = Number(q.amount), date = q.date || calToday();
     if (!amount || amount <= 0) { toast('اكتب المبلغ', true); const a = document.getElementById('qeAmount'); if (a) a.focus(); return; }
-    el.disabled = true;
-    try {
-      await DB.addExpense(S.me, { amount, date, note: (q.note || '').trim(), category: q.cat });
-      DB.logActivity(S.me, 'expense', `${S.me.name} سجّل مصروف ${q.cat} ${money(amount)}`);
-      S.qe = { cat: q.cat }; S.expMonth = date.slice(0, 7); render(); toast('اتسجل المصروف ✓');
-    } catch (e) { el.disabled = false; toast(errMsg(e), true); }
+    DB.addExpense(S.me, { amount, date, note: (q.note || '').trim(), category: q.cat }).catch(e => toast(errMsg(e), true));
+    DB.logActivity(S.me, 'expense', `${S.me.name} سجّل مصروف ${q.cat} ${money(amount)}`);
+    S.qe = { cat: q.cat }; S.expMonth = date.slice(0, 7); render(); toast('اتسجل المصروف');
   },
   expMonth: (d) => { S.expMonth = shiftMonth(S.expMonth || calToday().slice(0, 7), Number(d.n)); render(); },
   addExpense: () => openSheet({ type: 'expense', id: null }),
@@ -1122,15 +1137,15 @@ const A = {
     if (patch.dayStart === patch.dayEnd) return toast('بداية النهار ونهايته مينفعش يبقوا نفس الساعة', true);
     if (patch.openHour === patch.closeHour) return toast('وقت الفتح والقفل مينفعش يبقوا نفس الساعة', true);
     if (!(patch.dayPrice >= 0) || !(patch.nightPrice >= 0)) return toast('اكتب الأسعار صح', true);
-    el.disabled = true;
-    try { await DB.saveSettings(S.me, patch); DB.logActivity(S.me, 'settings', `${S.me.name} غيّر الإعدادات (نهار ${patch.dayPrice} · ليل ${patch.nightPrice})`); toast('اتحفظت الإعدادات ✓'); } catch (e) { toast(errMsg(e), true); }
-    el.disabled = false;
+    DB.saveSettings(S.me, patch).catch(e => toast(errMsg(e), true));
+    DB.logActivity(S.me, 'settings', `${S.me.name} غيّر الإعدادات (نهار ${patch.dayPrice} · ليل ${patch.nightPrice})`);
+    toast('اتحفظت الإعدادات');
   },
   enableNotif: async () => {
     try { const r = await Notification.requestPermission(); if (r === 'granted') { toast('اتفعلت الإشعارات ✓'); systemNotify({ id: 'test', title: 'ملعب الشوكا', sub: 'الإشعارات شغالة 👌' }); } else toast('الإشعارات اترفضت — فعّلها من إعدادات المتصفح', true); } catch (e) { toast('الجهاز ده مش بيدعم الإشعارات', true); }
     render();
   },
-  toggleNotif: (d) => { const p = ls.get('notify', {}); const cur = notifPrefs()[d.k]; p[d.k] = !cur; ls.set('notify', p); S.alerts = computeAlerts(); render(); },
+  toggleNotif: (d) => { const n = { ...notifPrefs(), [d.k]: !notifPrefs()[d.k] }; S.settings.notify = n; S.alerts = computeAlerts(); render(); DB.saveSettings(S.me, { notify: n }).catch(e => toast(errMsg(e), true)); },
   addCat: async () => { const c = val('newCat'); if (!c) return; const list = [...new Set([...S.settings.expenseCategories, c])]; try { await DB.saveSettings(S.me, { expenseCategories: list }); } catch (e) { toast(errMsg(e), true); } },
   delCat: async (d) => { const list = S.settings.expenseCategories.filter((_, i) => i !== Number(d.i)); if (!list.length) return toast('لازم يفضل بند واحد على الأقل', true); try { await DB.saveSettings(S.me, { expenseCategories: list }); } catch (e) { toast(errMsg(e), true); } },
   backup: () => {
@@ -1139,6 +1154,7 @@ const A = {
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `shouka-backup-${calToday()}.json`; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   },
+  saveDevName: () => { const n = val('devName'); if (!n) return toast('اكتب اسمك', true); ls.set('deviceName', n); S.me.name = n; render(); toast('اتحفظ'); },
   logout: async () => { if (!confirm('تخرج من التطبيق؟')) return; await DB.logout(); },
 
   openAlert: (d) => {
@@ -1148,6 +1164,7 @@ const A = {
     else if (a.personKey && peopleGroups().some(g => g.key === a.personKey)) openSheet({ type: 'person', key: a.personKey, live: true });
     else if (a.customerId && custById(a.customerId)) openSheet({ type: 'customer', id: a.customerId });
   },
+  alertTab: (d) => { S.alertTab = d.t; render(); },
   readAll: () => { markRead(S.alerts.map(a => a.id)); render(); },
 };
 
@@ -1176,7 +1193,15 @@ document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-a]');
   if (!el || el.disabled) return;
   const fn = A[el.dataset.a];
-  if (fn) { if (el.tagName === 'A' && el.getAttribute('href') && !el.getAttribute('href').startsWith('#')) return; e.preventDefault(); fn(el.dataset, el, e); }
+  if (fn) {
+    if (el.tagName === 'A' && el.getAttribute('href') && !el.getAttribute('href').startsWith('#')) return;
+    e.preventDefault();
+    const sel = Object.entries(el.dataset).map(([k, v]) => `[data-${k.replace(/[A-Z]/g, m => '-' + m.toLowerCase())}="${CSS.escape(v)}"]`).join('');
+    const r = fn(el.dataset, el, e);
+    // حركة خفيفة للزرار اللي اتداس عليه بس
+    if (el.dataset.a !== 'sheetBg') requestAnimationFrame(() => { const n = document.querySelector(sel); if (n) { n.classList.remove('tap-pop'); void n.offsetWidth; n.classList.add('tap-pop'); } });
+    return r;
+  }
 });
 document.addEventListener('input', (e) => { const el = e.target.closest('[data-in]'); if (el && IN[el.dataset.in]) IN[el.dataset.in](el.value, el); });
 document.addEventListener('change', (e) => { const el = e.target.closest('[data-ch]'); if (el && CH[el.dataset.ch]) CH[el.dataset.ch](el.value, el); });
@@ -1188,6 +1213,7 @@ document.addEventListener('submit', async (e) => {
   const btn = document.getElementById('lgBtn'); btn.disabled = true;
   // لازم الاسم يتحفظ قبل الدخول، عشان Firebase بيبلّغ بالدخول على طول
   ls.set('username', DB.cleanUser(u));
+  ls.set('deviceName', val('lgName'));
   try { await DB.enter(u); }
   catch (err) { ls.set('username', ''); btn.disabled = false; toast(err.code === 'wrong-user' ? 'اسم المستخدم غلط' : errMsg(err), true); }
 });
@@ -1208,6 +1234,7 @@ function startData() {
     payments: (l) => { S.payments = l; changed(); },
     expenses: (l) => { S.expenses = l; changed(); },
     activity: (l) => { S.activity = l; tickAlerts(); },
+    reads: (m) => { S.reads = m; const prev = S._unread; S.alerts = computeAlerts(); S._unread = S.alerts.filter(a => !isRead(a.id)).length; if (prev !== S._unread && !S.nb && !isTyping()) render(); },
     settings: (d) => { S.settings = L.withDefaults(d); if (first) { first = false; S.date = S.date || today(); } changed(); },
     error: (k, err) => { console.warn(k, err); if (String(err.code).includes('permission')) toast('معندكش صلاحية تشوف ' + k, true); },
   });
@@ -1228,7 +1255,7 @@ async function boot() {
     // مهم: منحمّلش أي بيانات غير بعد ما Firebase Auth يأكد الدخول
     const name = ls.get('username', '');
     if (!name) { await DB.logout(); return; }
-    S.me = { id: user.uid, name, role: 'admin' };
+    S.me = { id: user.uid, name: ls.get('deviceName', '') || name, role: 'admin' };
     S.phase = 'app'; S.view = 'home'; S.date = today();
     render(); startData();
   });
