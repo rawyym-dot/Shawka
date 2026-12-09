@@ -1,9 +1,9 @@
 // ملعب الشوكا — Service Worker
 // غيّر رقم الإصدار مع كل تحديث عشان الموبايلات تاخد النسخة الجديدة
-const VERSION = 'shouka-v1.3.0';
+const VERSION = 'shouka-v1.4.0';
 const CORE = [
-  './', 'index.html', 'manifest.json', 'css/styles.css?v=1.3.0',
-  'js/app.js?v=1.3.0', 'js/logic.js', 'js/db.js', 'js/firebase-config.js',
+  './', 'index.html', 'manifest.json', 'css/styles.css?v=1.4.0',
+  'js/app.js?v=1.4.0', 'js/logic.js', 'js/db.js', 'js/firebase-config.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'
 ];
 

@@ -2,7 +2,7 @@
 import * as L from './logic.js';
 import * as DB from './db.js';
 
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 const root = document.getElementById('app');
 const sheetRoot = document.getElementById('sheet-root');
 const toastRoot = document.getElementById('toast-root');
@@ -206,44 +206,116 @@ function loginView() {
 // ===== الرئيسية =====
 function homeView() {
   const s = S.settings, td = today(), date = S.date || td;
-  const h = new Date().getHours();
-  const greet = (h >= 5 && h < 12 ? 'صباح الخير' : 'مساء الخير') + (S.me ? ' يا ' + esc(firstName(S.me.name)) : '');
   const unread = S.alerts.filter(a => !isRead(a.id)).length;
-
-  // الحجز الجاي/الحالي
-  const nowA = nowAbsFor(td);
-  const todays = L.activeBookings(S.bookings).filter(b => b.date === td && b.start + b.hours > nowA).sort((a, b) => a.start - b.start);
-  let nextCard;
-  if (todays.length) {
-    const b = todays[0];
-    const live = b.start <= nowA;
-    nextCard = `<button class="next-card" data-a="openBooking" data-id="${b.id}"><span style="color:var(--gold)">${I.clock()}</span>
-      <div style="flex:1;min-width:0"><div class="small" style="color:var(--g100)">${live ? 'شغّال دلوقتي' : 'الحجز الجاي'}</div><b>${esc(nameOf(b))} · ${live ? 'لحد ' + L.fmtHour(b.start + b.hours) : L.fmtHour(b.start)}</b></div>
-      ${live ? '<span class="pill-live">دلوقتي</span>' : `<span class="pill-gold">${untilText(bStartMs(b) - Date.now())}</span>`}</button>`;
-  } else {
-    const f = L.findNextFree(td, nowA, s.defaultHours, S.bookings, s);
-    nextCard = `<button class="next-card" ${f && canEdit() ? `data-a="newAt" data-date="${f.date}" data-start="${f.start}" data-hours="${f.hours}"` : 'disabled'}><span style="color:var(--gold)">${I.ball(22)}</span>
-      <div style="flex:1"><div class="small" style="color:var(--g100)">مفيش حجوزات تانية النهارده</div><b>${f ? `أقرب ${L.freeLabel(f.hours)}: ${f.date === td ? '' : L.fmtShortDate(f.date) + ' '}${L.fmtHour(f.start)}` : 'الملعب فاضي'}</b></div>
-      ${f && canEdit() ? '<span class="pill-gold">احجز</span>' : ''}</button>`;
-  }
-
-  // أرقام اليوم المختار
-  const dayB = L.activeBookings(S.bookings).filter(b => b.date === date);
-  let collected = 0, remaining = 0;
-  dayB.forEach(b => { const p = L.payState(b, S.payments); collected += p.paid; remaining += p.remaining; });
+  const d = L.parseYmd(date);
+  const rel = date === td ? 'النهارده' : date === L.addDays(td, 1) ? 'بكرة' : date === L.addDays(td, -1) ? 'امبارح' : '';
+  const st = L.dayStats(date, S.bookings, s);
+  let remaining = 0;
+  L.activeBookings(S.bookings).filter(b => b.date === date).forEach(b => { remaining += L.payState(b, S.payments).remaining; });
+  const month = S.homeMode === 'month';
 
   return `<div class="screen">
-  <header class="hero big">${pitchLines}
-    <div class="hero-row"><div style="flex:1"><div class="hero-sub">${greet}</div><div class="hero-title">${esc(s.stadiumName)}</div></div>
-      <button class="icon-btn" data-a="go" data-v="reports" aria-label="التقارير">${I.chart()}</button>
-      <button class="icon-btn ${unread ? 'ring' : ''}" data-a="go" data-v="alerts" aria-label="التنبيهات">${I.bell()}${unread ? `<span class="dot">${unread > 9 ? '9+' : unread}</span>` : ''}</button>
-      <button class="icon-btn" data-a="go" data-v="settings" aria-label="الإعدادات">${I.gear()}</button></div>
-    ${nextCard}
+  <header class="whead">
+    <div class="whead-row">
+      <div class="wlogo" aria-hidden="true"><span>ش</span></div>
+      <div style="flex:1;min-width:0"><div class="wtitle">${esc(s.stadiumName)}</div><div class="wsub">${L.dayName(date)} ${d.getDate()} ${L.monthName(d.getMonth())}${rel ? ' · ' + rel : ''}</div></div>
+      <button class="sq-btn" data-a="go" data-v="reports" aria-label="التقارير">${I.chart(20)}</button>
+      <button class="sq-btn ${unread ? 'ring' : ''}" data-a="go" data-v="alerts" aria-label="التنبيهات">${I.bell(20)}${unread ? `<span class="dot">${unread > 9 ? '9+' : unread}</span>` : ''}</button>
+      <button class="sq-btn" data-a="go" data-v="settings" aria-label="الإعدادات">${I.gear(20)}</button>
+    </div>
+    ${weekStrip(date, month)}
+    ${month ? '' : `<div class="wstats"><div><small>حجوزات</small><b>${st.count}</b></div><div><small>محجوز</small><b>${st.booked ? L.hoursLabel(st.booked) : '0'}</b></div><div class="gold"><small>المتبقي</small><b>${Math.round(remaining).toLocaleString('en-US')}</b></div></div>`}
   </header>
-  <div class="stats"><div><small>الحجوزات</small><strong>${dayB.length}</strong></div><div><small>المحصّل</small><strong style="color:var(--g700)">${Math.round(collected).toLocaleString('en-US')}</strong></div><div><small>المتبقي</small><strong style="color:var(--amber)">${Math.round(remaining).toLocaleString('en-US')}</strong></div></div>
-  <div class="section" style="padding-bottom:12px"><div class="seg">${[['day', 'يوم بيوم'], ['month', 'الشهر كله']].map(([k, l]) => `<button data-a="homeMode" data-m="${k}" aria-pressed="${(S.homeMode || 'day') === k}">${l}</button>`).join('')}</div></div>
-  ${S.homeMode === 'month' ? monthView(date) : dateStrip(date, 'setDate', true) + dayBox(date)}
+  ${liveCard()}
+  ${month ? monthView(date) : `<section class="section">${date !== td ? `<button class="link-btn" style="display:block;margin:-6px auto 6px" data-a="setDate" data-d="${td}">رجوع للنهارده</button>` : ''}${railHTML(date)}</section>`}
   </div>`;
+}
+
+// شريط الأسبوع (نقطة ذهبي = فيه حجوزات) + زرار الشهر
+function weekStrip(sel, month) {
+  const td = today();
+  const diff = Math.round((L.parseYmd(sel) - L.parseYmd(td)) / 86400000);
+  let from = -3; const count = 17;
+  if (diff < from || diff >= from + count) from = diff - 3;
+  let html = `<div class="datestrip wstrip" id="strip-setDate">`;
+  for (let i = from; i < from + count; i++) {
+    const dd = L.addDays(td, i);
+    const n = L.activeBookings(S.bookings).filter(b => b.date === dd).length;
+    const label = i === 0 ? 'النهارده' : i === 1 ? 'بكرة' : L.dayName(dd).replace('ال', '');
+    html += `<button class="wday ${n ? 'has' : ''} ${dd < td ? 'old' : ''}" data-a="setDate" data-d="${dd}" aria-pressed="${!month && dd === sel}"><span>${label}</span><b>${L.parseYmd(dd).getDate()}</b>${n ? '<i></i>' : ''}</button>`;
+  }
+  return html + `<button class="wday mon" data-a="homeMode" data-m="${month ? 'day' : 'month'}" aria-pressed="${month}">${I.cal(18)}<span>${month ? 'يوم' : 'الشهر'}</span></button></div>`;
+}
+
+// كارت الحجز الشغال دلوقتي وباقيله قد إيه (أو الحجز الجاي)
+function liveCard() {
+  const s = S.settings, td = today(), nowA = nowAbsFor(td), now = Date.now();
+  const list = L.activeBookings(S.bookings).filter(b => b.date === td && b.start + b.hours > nowA).sort((a, b) => a.start - b.start);
+  if (!list.length) {
+    const f = L.findNextFree(td, nowA, s.defaultHours, S.bookings, s);
+    if (!f) return '';
+    return `<div class="section" style="padding-top:12px"><button class="nextc" ${canEdit() ? `data-a="newAt" data-date="${f.date}" data-start="${f.start}" data-hours="${f.hours}"` : 'disabled'}>
+      <span class="nextc-ic">${I.ball(22)}</span><div style="flex:1;min-width:0"><small>مفيش حجوزات تانية النهارده</small><b>أقرب ${L.freeLabel(f.hours)}: ${f.date === td ? '' : L.fmtShortDate(f.date) + ' '}${L.fmtRange(f.start, f.hours)}</b></div>${canEdit() ? '<span class="free-add">احجز</span>' : ''}</button></div>`;
+  }
+  const b = list[0], live = b.start <= nowA;
+  if (live) {
+    const left = Math.max(0, Math.round((bEndMs(b) - now) / 60000));
+    const pct = Math.min(100, Math.max(0, Math.round((now - bStartMs(b)) / (bEndMs(b) - bStartMs(b)) * 100)));
+    const big = left < 60 ? `${left}` : `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+    const ps = L.payState(b, S.payments);
+    return `<div class="section" style="padding-top:12px"><button class="livec" data-a="openBooking" data-id="${b.id}">
+      <div class="livec-row"><span class="livedot"></span>
+        <div style="flex:1;min-width:0"><small>شغّال دلوقتي</small><b>${esc(nameOf(b))}${vipOf(b.customerId) ? ' <span class="star">★</span>' : ''}</b>${timeTag(b.start, b.hours)}</div>
+        <div class="livec-left"><b>${big}</b><small>${left < 60 ? 'دقيقة فاضلة' : 'ساعة فاضلة'}</small></div></div>
+      <div class="livec-bar"><i style="width:${pct}%"></i></div>
+      ${ps.remaining > 0 ? `<div class="livec-due">لسه عليه ${money(ps.remaining)}</div>` : ''}
+    </button></div>`;
+  }
+  return `<div class="section" style="padding-top:12px"><button class="nextc" data-a="openBooking" data-id="${b.id}">
+    <span class="nextc-ic">${I.clock(22)}</span><div style="flex:1;min-width:0"><small>الحجز الجاي</small><b>${esc(nameOf(b))}</b>${timeTag(b.start, b.hours)}</div>
+    <span class="pill-gold">${untilText(bStartMs(b) - now)}</span></button></div>`;
+}
+
+// اليوم كعمود ساعات: كل حجز طوله على قد مدته، والفاضي الطويل بيتصغّر، واللي فات من النهارده بيتشال
+const RAIL_H = 64;
+function railHTML(date) {
+  const s = S.settings, td = today();
+  const nowA = date === td ? nowAbsFor(td) : (date < td ? 1e9 : -1e9);
+  const segs = [];
+  L.dayTimeline(date, S.bookings, s).forEach(it => {
+    if (it.type === 'booking') { segs.push(it); return; }
+    let st = it.start, hrs = it.hours;
+    if (nowA > st) { const c = Math.ceil(nowA / L.STEP) * L.STEP - st; st += c; hrs -= c; }
+    if (hrs > 0) segs.push({ type: 'free', start: st, hours: hrs });
+  });
+  if (!segs.length) return `<div class="empty">${I.ball(40)}<div>${date < td ? 'مكانش فيه حجوزات اليوم ده' : 'مفيش مواعيد متاحة'}</div></div>`;
+  let y = 0, nowY = null;
+  const rows = segs.map(sg => {
+    const comp = sg.type === 'free' && sg.hours > 2;
+    const hpx = (comp ? 1.6 : Math.max(sg.hours, 0.5)) * RAIL_H;
+    if (nowA >= sg.start && nowA < sg.start + sg.hours) nowY = y + (nowA - sg.start) / sg.hours * hpx;
+    y += hpx;
+    const size = sg.hours <= 0.5 ? 'xs' : sg.hours <= 1 ? 'sm' : '';
+    let block;
+    if (sg.type === 'free') {
+      const can = canEdit();
+      block = `<button class="rfree ${size} ${comp ? 'comp' : ''}" ${can ? `data-a="newAt" data-date="${date}" data-start="${sg.start}" data-hours="${Math.min(sg.hours, Number(s.defaultHours))}"` : 'disabled'}>
+        <span class="rfree-t">${L.freeLabel(sg.hours)}<small>${L.fmtHour(sg.start)} ← ${L.fmtHour(sg.start + sg.hours)}</small></span>${can ? `<span class="free-add">${I.plus(14)}احجز</span>` : ''}</button>`;
+    } else {
+      const b = sg.booking, ps = L.payState(b, S.payments);
+      const live = nowA >= b.start && nowA < b.start + b.hours, past = nowA >= b.start + b.hours;
+      const nm = `<b class="rb-name">${esc(nameOf(b))}${vipOf(b.customerId) ? ' <span class="star">★</span>' : ''}</b>`;
+      const badge = live ? '<span class="pill-live">دلوقتي</span>' : stateBadge(ps);
+      const inner = size === 'xs' ? `<div class="rb-row">${nm}${timeTag(b.start, b.hours)}</div>`
+        : `<div class="rb-row">${nm}${badge}</div><div class="rb-row">${timeTag(b.start, b.hours)}${amtTag(ps.total)}</div>${ps.state === 'partial' && !size ? `<div class="rb-due">دفع ${money(ps.paid)} · باقي ${money(ps.remaining)}</div>` : ''}`;
+      block = `<button class="rblock ${size} ${live ? 'now' : ''} ${past ? 'past' : ''} st-${ps.state}" data-a="openBooking" data-id="${b.id}">${inner}</button>`;
+    }
+    return `<div class="rseg" style="height:${hpx}px"><span class="rtime">${L.fmtHour(sg.start)}</span>${block}</div>`;
+  });
+  const last = segs[segs.length - 1];
+  rows.push(`<div class="rseg end"><span class="rtime">${L.fmtHour(last.start + last.hours)}</span></div>`);
+  const nowLine = nowY != null ? `<div class="rnow" style="top:${nowY}px"><span>دلوقتي ${L.fmtHour(Math.floor(nowA * 12) / 12)}</span></div>` : '';
+  return `<div class="rail">${rows.join('')}${nowLine}</div>`;
 }
 
 // شريط الأيام: بيفضل ثابت مكانه، والأيام اللي فيها حجوزات بتبان بلون مختلف
