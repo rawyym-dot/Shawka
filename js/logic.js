@@ -39,14 +39,22 @@ export function periodOf(absHour, s) {
   return inDay ? 'day' : 'night';
 }
 
-export function priceHours(start, hours, s) {
+// أصغر وحدة للحجز: نص ساعة
+export const STEP = 0.5;
+export function stepsOf(start, hours) {
   const out = [];
-  for (let i = 0; i < hours; i++) {
-    const h = start + i;
-    const period = periodOf(h, s);
-    out.push({ h, period, price: period === 'day' ? Number(s.dayPrice) : Number(s.nightPrice) });
-  }
+  const n = Math.round(hours / STEP);
+  for (let i = 0; i < n; i++) out.push(start + i * STEP);
   return out;
+}
+
+// كل نص ساعة بتتسعّر لوحدها (نهار ولا ليل)
+export function priceHours(start, hours, s) {
+  return stepsOf(start, hours).map(h => {
+    const period = periodOf(h, s);
+    const rate = period === 'day' ? Number(s.dayPrice) : Number(s.nightPrice);
+    return { h, len: STEP, period, price: rate * STEP };
+  });
 }
 
 export function sumBreakdown(br) { return br.reduce((t, x) => t + Number(x.price || 0), 0); }
@@ -55,9 +63,11 @@ export function sumBreakdown(br) { return br.reduce((t, x) => t + Number(x.price
 export function summarizeBreakdown(br) {
   const g = {};
   br.forEach(x => {
-    const k = x.period + '|' + x.price;
-    g[k] = g[k] || { period: x.period, price: x.price, count: 0, from: x.h, to: x.h + 1 };
-    g[k].count++; g[k].to = x.h + 1;
+    const len = x.len || 1;
+    const rate = Number(x.price) / len;
+    const k = x.period + '|' + rate;
+    g[k] = g[k] || { period: x.period, price: rate, count: 0, from: x.h, to: x.h + len };
+    g[k].count += len; g[k].to = x.h + len;
   });
   return Object.values(g);
 }
@@ -105,7 +115,18 @@ export function fmtHour(abs, withSuffix = true) {
   return `${h12}:${String(min).padStart(2, '0')}${withSuffix ? ' ' + suf : ''}`;
 }
 export function fmtRange(start, hours) { return `${fmtHour(start)} – ${fmtHour(start + hours)}`; }
-export function hoursLabel(n) { return n === 1 ? 'ساعة' : n === 2 ? 'ساعتين' : n <= 10 ? `${n} ساعات` : `${n} ساعة`; }
+export function hoursLabel(n) {
+  n = Math.round(n * 2) / 2;
+  const whole = Math.floor(n), half = n - whole > 0;
+  if (whole === 0) return 'نص ساعة';
+  const base = whole === 1 ? 'ساعة' : whole === 2 ? 'ساعتين' : whole <= 10 ? `${whole} ساعات` : `${whole} ساعة`;
+  return half ? base + ' ونص' : base;
+}
+export function freeLabel(n) {
+  if (n === 1) return 'ساعة فاضية';
+  if (n === 2) return 'ساعتين فاضيين';
+  return hoursLabel(n) + ' فاضية';
+}
 
 export function money(n, s) {
   const v = Math.round(Number(n) || 0);
@@ -121,26 +142,33 @@ export function daySlots(dateStr, bookings, s) {
   const list = activeBookings(bookings).filter(b => b.date === dateStr);
   const slots = [];
   for (let h = r.start; h < r.end; h++) {
-    const b = list.find(x => h >= x.start && h < x.start + x.hours) || null;
+    const b = list.find(x => x.start < h + 1 && h < x.start + x.hours) || null;
     slots.push({ h, booking: b, period: periodOf(h, s) });
   }
   return slots;
 }
 
-// جدول اليوم: حجوزات + فترات فاضية متجمعة
+// جدول اليوم: حجوزات + فترات فاضية متجمعة (بدقة نص ساعة)
 export function dayTimeline(dateStr, bookings, s) {
-  const slots = daySlots(dateStr, bookings, s);
+  const r = opRange(s);
+  const list = activeBookings(bookings).filter(b => b.date === dateStr).sort((a, b) => a.start - b.start);
   const out = [];
-  slots.forEach(sl => {
-    if (sl.booking) {
-      if (!out.length || out[out.length - 1].booking !== sl.booking) out.push({ type: 'booking', booking: sl.booking, start: sl.booking.start, hours: sl.booking.hours });
-    } else {
-      const last = out[out.length - 1];
-      if (last && last.type === 'free') last.hours++;
-      else out.push({ type: 'free', start: sl.h, hours: 1 });
-    }
+  let t = r.start;
+  list.forEach(b => {
+    if (b.start > t) out.push({ type: 'free', start: t, hours: b.start - t });
+    out.push({ type: 'booking', booking: b, start: b.start, hours: b.hours });
+    t = Math.max(t, b.start + b.hours);
   });
+  if (t < r.end) out.push({ type: 'free', start: t, hours: r.end - t });
   return out;
+}
+
+// ملخص يوم: عدد الحجوزات والساعات المحجوزة والفاضية
+export function dayStats(dateStr, bookings, s) {
+  const r = opRange(s);
+  const list = activeBookings(bookings).filter(b => b.date === dateStr);
+  const booked = list.reduce((t, b) => t + Number(b.hours || 0), 0);
+  return { count: list.length, booked, free: Math.max(0, (r.end - r.start) - booked), total: r.end - r.start };
 }
 
 export function isFree(dateStr, start, hours, bookings, s, ignoreId) {
@@ -154,8 +182,8 @@ export function findNextFree(fromDate, fromAbs, hours, bookings, s, daysAhead = 
   const r = opRange(s);
   for (let i = 0; i < daysAhead; i++) {
     const d = addDays(fromDate, i);
-    const first = i === 0 ? Math.max(r.start, Math.ceil(fromAbs)) : r.start;
-    for (let h = first; h + hours <= r.end; h++) {
+    const first = i === 0 ? Math.max(r.start, Math.ceil(fromAbs / STEP) * STEP) : r.start;
+    for (let h = first; h + hours <= r.end; h += STEP) {
       if (isFree(d, h, hours, bookings, s)) return { date: d, start: h, hours };
     }
   }
@@ -201,6 +229,6 @@ export function periodSummary(fromDate, toDate, bookings, payments, expenses) {
   const exp = expenses.filter(e => e.date >= fromDate && e.date <= toDate).reduce((t, e) => t + Number(e.amount || 0), 0);
   const hours = bs.reduce((t, b) => t + Number(b.hours || 0), 0);
   let dayHours = 0, nightHours = 0;
-  bs.forEach(b => (b.breakdown || []).forEach(x => x.period === 'day' ? dayHours++ : nightHours++));
+  bs.forEach(b => (b.breakdown || []).forEach(x => { if (x.period === 'day') dayHours += (x.len || 1); else nightHours += (x.len || 1); }));
   return { count: bs.length, revenue, remaining: Math.max(0, revenue - paidOnThese), collected, expenses: exp, net: collected - exp, hours, dayHours, nightHours };
 }

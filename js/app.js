@@ -2,7 +2,7 @@
 import * as L from './logic.js';
 import * as DB from './db.js';
 
-const VERSION = '1.1.2';
+const VERSION = '1.2.0';
 const root = document.getElementById('app');
 const sheetRoot = document.getElementById('sheet-root');
 const toastRoot = document.getElementById('toast-root');
@@ -131,7 +131,10 @@ function render() {
   const fid = active && active.id && root.contains(active) ? active.id : null;
   const selStart = fid && active.selectionStart != null ? active.selectionStart : null;
   const y = window.scrollY;
+  const strips = {};
+  root.querySelectorAll('.datestrip').forEach(el => { strips[el.id] = el.scrollLeft; });
   root.innerHTML = viewHTML();
+  Object.entries(strips).forEach(([id, x]) => { const el = document.getElementById(id); if (el) el.scrollLeft = x; });
   window.scrollTo(0, y);
   if (fid) {
     const el = document.getElementById(fid);
@@ -212,7 +215,7 @@ function homeView() {
   } else {
     const f = L.findNextFree(td, nowA, s.defaultHours, S.bookings, s);
     nextCard = `<button class="next-card" ${f && canEdit() ? `data-a="newAt" data-date="${f.date}" data-start="${f.start}" data-hours="${f.hours}"` : 'disabled'}><span style="color:var(--gold)">${I.ball(22)}</span>
-      <div style="flex:1"><div class="small" style="color:var(--g100)">مفيش حجوزات تانية النهارده</div><b>${f ? `أقرب ${f.hours === 1 ? 'ساعة فاضية' : L.hoursLabel(f.hours) + ' فاضيين'}: ${f.date === td ? '' : L.fmtShortDate(f.date) + ' '}${L.fmtHour(f.start)}` : 'الملعب فاضي'}</b></div>
+      <div style="flex:1"><div class="small" style="color:var(--g100)">مفيش حجوزات تانية النهارده</div><b>${f ? `أقرب ${L.freeLabel(f.hours)}: ${f.date === td ? '' : L.fmtShortDate(f.date) + ' '}${L.fmtHour(f.start)}` : 'الملعب فاضي'}</b></div>
       ${f && canEdit() ? '<span class="pill-gold">احجز</span>' : ''}</button>`;
   }
 
@@ -229,24 +232,66 @@ function homeView() {
     ${nextCard}
   </header>
   <div class="stats"><div><small>الحجوزات</small><strong>${dayB.length}</strong></div><div><small>المحصّل</small><strong style="color:var(--g700)">${Math.round(collected).toLocaleString('en-US')}</strong></div><div><small>المتبقي</small><strong style="color:var(--amber)">${Math.round(remaining).toLocaleString('en-US')}</strong></div></div>
-  <div style="height:14px"></div>
-  ${dateStrip(date, 'setDate', -3, 14, true)}
-  <section class="section"><div class="sec-head"><h2 class="sec-title">${date === td ? 'مواعيد النهارده' : esc(L.fmtDate(date))}</h2>${date !== td ? '<button class="link-btn" data-a="setDate" data-d="' + td + '">رجوع للنهارده</button>' : ''}</div>
-  ${timelineHTML(date)}</section></div>`;
+  <div class="section" style="padding-bottom:12px"><div class="seg">${[['day', 'يوم بيوم'], ['month', 'الشهر كله']].map(([k, l]) => `<button data-a="homeMode" data-m="${k}" aria-pressed="${(S.homeMode || 'day') === k}">${l}</button>`).join('')}</div></div>
+  ${S.homeMode === 'month' ? monthView(date) : dateStrip(date, 'setDate', true) + dayBox(date)}
+  </div>`;
 }
 
-function dateStrip(sel, action, from, count, withCounts) {
+// شريط الأيام: بيفضل ثابت مكانه، والأيام اللي فيها حجوزات بتبان بلون مختلف
+function dateStrip(sel, action, withCounts) {
   const td = today();
+  const diff = Math.round((L.parseYmd(sel) - L.parseYmd(td)) / 86400000);
+  let from = -3; const count = 17;
+  if (diff < from || diff >= from + count) from = diff - 3;
   let html = `<div class="datestrip" id="strip-${action}">`;
   for (let i = from; i < from + count; i++) {
     const d = L.addDays(td, i);
     const n = withCounts ? L.activeBookings(S.bookings).filter(b => b.date === d).length : 0;
     const label = i === 0 ? 'النهارده' : i === 1 ? 'بكرة' : i === -1 ? 'امبارح' : L.dayName(d);
-    html += `<button class="day-btn" data-a="${action}" data-d="${d}" aria-pressed="${d === sel}"><span>${label}</span><b>${L.parseYmd(d).getDate()}</b>${n ? `<span class="cnt">${n}</span>` : ''}</button>`;
+    html += `<button class="day-btn ${n ? 'has' : ''} ${d < td ? 'old' : ''}" data-a="${action}" data-d="${d}" aria-pressed="${d === sel}"><span>${label}</span><b>${L.parseYmd(d).getDate()}</b>${n ? `<span class="cnt">${n}</span>` : ''}</button>`;
   }
-  const inStrip = (() => { for (let i = from; i < from + count; i++) if (L.addDays(td, i) === sel) return true; return false; })();
-  html += `<span style="position:relative;flex:none"><button class="day-btn cal" data-a="pickDate" data-t="pick-${action}" ${inStrip ? '' : 'aria-pressed="true"'}>${I.cal(20)}<span>${inStrip ? 'تاريخ' : L.fmtShortDate(sel)}</span></button><input type="date" id="pick-${action}" data-ch="${action}" value="${sel}" tabindex="-1" aria-hidden="true" style="position:absolute;inset:0;opacity:0;pointer-events:none;width:100%;height:100%"></span></div>`;
-  return html;
+  return html + '</div>';
+}
+
+// صندوق اليوم: عنوان كبير للتاريخ + ملخص + المواعيد
+function dayBox(date) {
+  const td = today(), d = L.parseYmd(date), st = L.dayStats(date, S.bookings, S.settings);
+  const rel = date === td ? 'النهارده' : date === L.addDays(td, 1) ? 'بكرة' : date === L.addDays(td, -1) ? 'امبارح' : '';
+  return `<section class="section"><div class="daybox">
+    <div class="daybox-head">
+      <button class="icon-btn" data-a="setDate" data-d="${L.addDays(date, -1)}" aria-label="اليوم اللي قبله">${I.back(20)}</button>
+      <div class="dh-date"><span class="dh-num">${d.getDate()}</span><div><b>${L.dayName(date)}</b><small>${L.monthName(d.getMonth())} ${d.getFullYear()}${rel ? ' · ' + rel : ''}</small></div></div>
+      <button class="icon-btn" data-a="setDate" data-d="${L.addDays(date, 1)}" aria-label="اليوم اللي بعده">${I.next(20)}</button>
+    </div>
+    <div class="dh-stats"><span class="${st.count ? 'on' : ''}"><b>${st.count}</b> حجز</span><span><b>${st.booked ? L.hoursLabel(st.booked) : '0'}</b> محجوزة</span><span><b>${L.hoursLabel(st.free)}</b> فاضية</span></div>
+    ${date !== td ? `<button class="link-btn" style="display:block;margin:0 auto 6px" data-a="setDate" data-d="${td}">رجوع للنهارده</button>` : ''}
+    <div class="daybox-body">${timelineHTML(date)}</div>
+  </div></section>`;
+}
+
+// عرض الشهر: كل يوم في مربع، والمحجوز بيبان بلون وشريط امتلاء
+function monthView(sel) {
+  const td = today();
+  const ym = S.calMonth || sel.slice(0, 7);
+  const [y, m] = ym.split('-').map(Number);
+  const first = new Date(y, m - 1, 1), days = new Date(y, m, 0).getDate();
+  const lead = (first.getDay() + 1) % 7; // الأسبوع بيبدأ السبت
+  let cells = '';
+  for (let i = 0; i < lead; i++) cells += '<span></span>';
+  let mCount = 0, mHours = 0;
+  for (let i = 1; i <= days; i++) {
+    const d = `${ym}-${String(i).padStart(2, '0')}`;
+    const st = L.dayStats(d, S.bookings, S.settings);
+    mCount += st.count; mHours += st.booked;
+    const pct = st.total ? Math.min(100, Math.round(st.booked / st.total * 100)) : 0;
+    cells += `<button class="mday ${st.count ? 'has' : ''} ${d === td ? 'today' : ''} ${d < td ? 'old' : ''}" data-a="pickDay" data-d="${d}" aria-pressed="${d === sel}"><b>${i}</b>${st.count ? `<small>${st.count} حجز</small><span class="mbar"><i style="width:${Math.max(8, pct)}%"></i></span>` : '<small>&nbsp;</small>'}</button>`;
+  }
+  return `<section class="section"><div class="card" style="padding:12px">
+    <div class="between" style="margin-bottom:10px"><button class="icon-btn light" data-a="calMonth" data-n="-1" aria-label="الشهر اللي فات">${I.back(20)}</button><b style="font-size:17px">${L.monthName(m - 1)} ${y}</b><button class="icon-btn light" data-a="calMonth" data-n="1" aria-label="الشهر الجاي">${I.next(20)}</button></div>
+    <div class="mgrid mhead">${['سبت', 'أحد', 'اتنين', 'تلات', 'أربع', 'خميس', 'جمعة'].map(x => `<span>${x}</span>`).join('')}</div>
+    <div class="mgrid">${cells}</div>
+    <div class="between small muted" style="margin-top:10px"><span><i class="lg has"></i>فيه حجوزات · الشريط = قد إيه اليوم اتملى</span><b>${mCount} حجز · ${mHours ? L.hoursLabel(mHours) : '0 ساعة'}</b></div>
+  </div></section>`;
 }
 
 function timelineHTML(date) {
@@ -257,11 +302,11 @@ function timelineHTML(date) {
   items.forEach(it => {
     if (it.type === 'free') {
       let st = it.start, hrs = it.hours;
-      if (nowA > st) { const cut = Math.ceil(nowA) - st; st += cut; hrs -= cut; }
+      if (nowA > st) { const cut = Math.ceil(nowA / L.STEP) * L.STEP - st; st += cut; hrs -= cut; }
       if (hrs <= 0) return;
       const take = Math.min(hrs, s.defaultHours);
       rows.push(`<div class="tl-row"><div class="tl-time">${L.fmtHour(st, false)}<small>${L.fmtHour(st).split(' ')[1]}</small></div>
-        <button class="free" ${canEdit() ? `data-a="newAt" data-date="${date}" data-start="${st}" data-hours="${take}"` : 'disabled'}><span>${hrs === 1 ? 'ساعة فاضية' : L.hoursLabel(hrs) + ' فاضيين'} · لحد ${L.fmtHour(st + hrs)}</span>${canEdit() ? '<span>+ احجز</span>' : ''}</button></div>`);
+        <button class="free" ${canEdit() ? `data-a="newAt" data-date="${date}" data-start="${st}" data-hours="${take}"` : 'disabled'}><span>${L.freeLabel(hrs)} · لحد ${L.fmtHour(st + hrs)}</span>${canEdit() ? '<span>+ احجز</span>' : ''}</button></div>`);
     } else {
       const b = it.booking, ps = L.payState(b, S.payments);
       const live = nowA >= b.start && nowA < b.start + b.hours;
@@ -287,20 +332,35 @@ function startNb(opts = {}) {
   S.nb = { step: 1, date: opts.date || S.date || td, sel: [], editId: null, customerId: opts.customerId || null, cName: '', cPhone: '', saveVip: false, payMode: 'deposit', amount: null, amountOther: '', method: 'cash', manual: false, manualTotal: '', notes: '', custQ: '', findHours: S.settings.defaultHours };
   if (opts.customerId && custById(opts.customerId)) { S.nb.cName = custById(opts.customerId).name || ''; S.nb.cPhone = custById(opts.customerId).phone || ''; }
   if (opts.name) { S.nb.cName = opts.name; S.nb.cPhone = opts.phone || ''; }
-  if (opts.start != null) for (let i = 0; i < (opts.hours || S.settings.defaultHours); i++) S.nb.sel.push(Number(opts.start) + i);
+  S.nb.mode = 'grid'; S.nb.mStart = null; S.nb.mEnd = null;
+  if (opts.start != null) nbSetRange(Number(opts.start), Number(opts.hours || S.settings.defaultHours));
   if (opts.edit) {
     const b = opts.edit;
-    Object.assign(S.nb, { date: b.date, sel: Array.from({ length: b.hours }, (_, i) => b.start + i), editId: b.id, customerId: vipOf(b.customerId) ? b.customerId : null, cName: nameOf(b), cPhone: phoneOf(b), notes: b.notes || '', manual: !!b.manualPrice, manualTotal: b.manualPrice ? String(b.total) : '' });
+    nbSetRange(b.start, b.hours);
+    Object.assign(S.nb, { date: b.date, editId: b.id, customerId: vipOf(b.customerId) ? b.customerId : null, cName: nameOf(b), cPhone: phoneOf(b), notes: b.notes || '', manual: !!b.manualPrice, manualTotal: b.manualPrice ? String(b.total) : '' });
   }
   closeSheet();
   window.scrollTo(0, 0);
   render();
 }
+// لو الوقت فيه نص ساعة يبقى وقت يدوي، غير كده من الجدول
+function nbSetRange(start, hours) {
+  const nb = S.nb;
+  if (start % 1 || hours % 1) { nb.mode = 'manual'; nb.mStart = start; nb.mEnd = start + hours; nb.sel = []; }
+  else { nb.mode = 'grid'; nb.sel = Array.from({ length: hours }, (_, i) => start + i); nb.mStart = start; nb.mEnd = start + hours; }
+}
+function nbRange() {
+  const nb = S.nb;
+  if (nb.mode === 'manual') return nb.mStart != null && nb.mEnd != null && nb.mEnd > nb.mStart ? { start: nb.mStart, hours: nb.mEnd - nb.mStart } : null;
+  return nb.sel.length ? { start: Math.min(...nb.sel), hours: nb.sel.length } : null;
+}
+function nbOthers() { const ex = nbEditing(); return ex ? S.bookings.filter(b => b.id !== ex.id) : S.bookings; }
 function nbEditing() { return S.nb.editId ? S.bookings.find(b => b.id === S.nb.editId) : null; }
 function nbPricing() {
   const nb = S.nb, s = S.settings;
-  if (!nb.sel.length) return { breakdown: [], total: 0, start: 0, hours: 0 };
-  const start = Math.min(...nb.sel), hours = nb.sel.length;
+  const rg = nbRange();
+  if (!rg) return { breakdown: [], total: 0, start: 0, hours: 0 };
+  const { start, hours } = rg;
   const ex = nbEditing();
   let breakdown = L.priceHours(start, hours, s);
   if (ex && ex.date === nb.date && ex.start === start && ex.hours === hours && ex.breakdown) breakdown = ex.breakdown; // نفس الميعاد: يفضل بسعره القديم
@@ -315,7 +375,8 @@ function nbStep1() {
   const others = ex ? S.bookings.filter(b => b.id !== ex.id) : S.bookings;
   const slots = L.daySlots(nb.date, others, s);
   const nowA = nb.date === td ? nowAbsFor(td) : (nb.date < td ? 1e9 : -1e9);
-  const f = L.findNextFree(td, nowAbsFor(td), nb.findHours, others, s);
+  const f = nb.mode === 'manual' ? null : L.findNextFree(td, nowAbsFor(td), nb.findHours, others, s);
+  const r = L.opRange(s);
 
   // تقسيم الساعات لفترات متتالية (نهار / ليل)
   const groups = [];
@@ -330,19 +391,31 @@ function nbStep1() {
 
   const p = nbPricing();
   const groupsB = L.summarizeBreakdown(p.breakdown);
-  const sum = nb.sel.length ? `<div class="between"><b style="font-size:16px">${L.fmtRange(p.start, p.hours)} · ${L.hoursLabel(p.hours)}</b><b style="font-size:20px;color:var(--g700)">${money(p.total)}</b></div>
+  const rg = nbRange();
+  const okFree = rg ? L.isFree(nb.date, rg.start, rg.hours, others, s) : false;
+  const clash = rg && !okFree ? L.activeBookings(others).filter(b => b.date === nb.date && rg.start < b.start + b.hours && b.start < rg.start + rg.hours) : [];
+  const opt = (from, to, val) => { let o = '<option value="">—</option>'; for (let h = from; h <= to; h += L.STEP) o += `<option value="${h}" ${val === h ? 'selected' : ''}>${L.fmtHour(h)}</option>`; return o; };
+  const manualHTML = `<div class="card" style="margin-top:12px"><h3>اختار الوقت بنفسك</h3>
+    <div class="grid2"><div class="field" style="margin:0"><label for="nbFrom">من</label><select class="input" id="nbFrom" data-ch="nbFrom">${opt(r.start, r.end - L.STEP, nb.mStart)}</select></div>
+    <div class="field" style="margin:0"><label for="nbTo">لحد</label><select class="input" id="nbTo" data-ch="nbTo">${opt(nb.mStart != null ? nb.mStart + L.STEP : r.start + L.STEP, r.end, nb.mEnd)}</select></div></div>
+    ${rg ? (okFree ? `<div class="small" style="color:var(--g700);font-weight:700;margin-top:10px">✓ الوقت ده فاضي · ${L.hoursLabel(rg.hours)}</div>` : `<div class="small" style="color:var(--red);font-weight:700;margin-top:10px">✗ الوقت ده فيه حجز: ${clash.map(b => esc(nameOf(b)) + ' (' + L.fmtRange(b.start, b.hours) + ')').join('، ') || 'خارج مواعيد الملعب'}</div>`) : '<div class="small muted" style="margin-top:10px">ممكن تختار بنص الساعة، زي 4:30 لحد 6:00</div>'}
+  </div>`;
+  const sum = rg ? `<div class="between"><b style="font-size:16px">${L.fmtRange(p.start, p.hours)} · ${L.hoursLabel(p.hours)}</b><b style="font-size:20px;color:var(--g700)">${money(p.total)}</b></div>
     <div class="breakdown">${groupsB.map(g => `<span class="${g.period === 'day' ? 'd' : 'n'}">${L.hoursLabel(g.count)} ${g.period === 'day' ? 'نهار' : 'ليل'} ${L.fmtHour(g.from, false)}–${L.fmtHour(g.to)} · ${money(g.price * g.count)}</span>`).join('')}</div>
-    <button class="btn primary block" data-a="nbNext">التالي: بيانات العميل</button>`
-    : `<div class="muted" style="text-align:center;padding:10px 0 4px">دوس على الساعات الفاضية اللي عايزها</div>`;
+    <button class="btn primary block" data-a="nbNext" ${okFree ? '' : 'disabled'}>${okFree ? 'التالي: بيانات العميل' : 'الوقت ده مش فاضي'}</button>`
+    : `<div class="muted" style="text-align:center;padding:10px 0 4px">${nb.mode === 'manual' ? 'اختار من إمتى لإمتى' : 'دوس على الساعات الفاضية اللي عايزها'}</div>`;
 
-  return `<div style="padding-bottom:${nb.sel.length ? 190 : 80}px">
+  return `<div style="padding-bottom:${rg ? 190 : 80}px">
   ${compactHero(ex ? 'تعديل الحجز' : 'حجز جديد', 'خطوة 1 من 2 · اختار الميعاد', '', 'nbCancel')}
-  <div style="height:12px"></div>${dateStrip(nb.date, 'nbDate', 0, 14, true)}
+  <div style="height:12px"></div>${dateStrip(nb.date, 'nbDate', true)}
+  <div class="section" style="padding-top:8px"><label class="row small" style="gap:8px"><span class="muted" style="white-space:nowrap">تاريخ تاني:</span><input type="date" class="input" style="height:40px;font-size:14px" data-ch="nbDate" value="${nb.date}" aria-label="اختار تاريخ"></label>
+    <div class="seg" style="margin-top:10px">${[['grid', 'من الجدول'], ['manual', 'وقت يدوي']].map(([k, l]) => `<button data-a="nbMode" data-m="${k}" aria-pressed="${nb.mode === k}">${l}</button>`).join('')}</div></div>
   <div class="section" style="padding-top:0">
+    ${nb.mode === 'manual' ? manualHTML : `
     <div class="row" style="gap:6px;margin-top:10px"><span class="small muted">دوّر على أقرب:</span>${[1, 2, 3].map(n => `<button class="chip" style="height:34px;padding:0 10px;font-size:13px" data-a="nbFindHours" data-n="${n}" aria-pressed="${nb.findHours === n}">${L.hoursLabel(n)}</button>`).join('')}</div>
-    ${f ? `<button class="find-free" data-a="nbPickFree" data-date="${f.date}" data-start="${f.start}" data-hours="${f.hours}"><span style="color:var(--gold-text)">${I.search()}</span><span style="flex:1;font-size:13px">أقرب ${f.hours === 1 ? 'ساعة فاضية' : L.hoursLabel(f.hours) + ' فاضيين'}: <b>${f.date === td ? 'النهارده' : esc(L.fmtDate(f.date))} ${L.fmtRange(f.start, f.hours)}</b></span><b class="small" style="color:var(--gold-text)">اختار</b></button>` : '<div class="find-free">مفيش فترة فاضية بالطول ده في الأسبوعين الجايين</div>'}
+    ${f ? `<button class="find-free" data-a="nbPickFree" data-date="${f.date}" data-start="${f.start}" data-hours="${f.hours}"><span style="color:var(--gold-text)">${I.search()}</span><span style="flex:1;font-size:13px">أقرب ${L.freeLabel(f.hours)}: <b>${f.date === td ? 'النهارده' : esc(L.fmtDate(f.date))} ${L.fmtRange(f.start, f.hours)}</b></span><b class="small" style="color:var(--gold-text)">اختار</b></button>` : '<div class="find-free">مفيش فترة فاضية بالطول ده في الأسبوعين الجايين</div>'}
     ${groupsHTML}
-    <div class="legend"><span><i style="border:1.5px solid #86EFAC;background:#fff"></i>فاضي</span><span><i style="background:var(--soft)"></i>محجوز</span><span><i style="background:var(--g900)"></i>اختيارك</span></div>
+    <div class="legend"><span><i style="border:1.5px solid #86EFAC;background:#fff"></i>فاضي</span><span><i style="background:var(--soft)"></i>محجوز</span><span><i style="background:var(--g900)"></i>اختيارك</span></div>`}
   </div></div>
   <div class="sumbar">${sum}</div>`;
 }
@@ -425,6 +498,7 @@ async function nbSave(btn) {
   if (!cName) return toast('اكتب اسم اللي حاجز', true);
   const paidNow = ex ? 0 : nbPaidNow(p.total);
   if (paidNow < 0 || paidNow > p.total) return toast('المبلغ المدفوع أكبر من الإجمالي', true);
+  if (!L.isFree(nb.date, p.start, p.hours, nbOthers(), s)) return toast('الوقت ده اتحجز، ارجع واختار وقت تاني', true);
   if (!S.online) return toast('تأكيد الحجز محتاج إنترنت عشان نتأكد إن الميعاد محدش حجزه', true);
   btn.disabled = true;
   try {
@@ -755,15 +829,19 @@ const A = {
   go: (d) => { S.view = d.v; S.nb = null; window.scrollTo(0, 0); render(); },
   goHome: () => { S.view = 'home'; window.scrollTo(0, 0); render(); },
   setDate: (d) => { S.date = d.d; render(); centerStrip('setDate'); },
+  homeMode: (d) => { S.homeMode = d.m; S.calMonth = null; render(); if (d.m === 'day') centerStrip('setDate', true); },
+  pickDay: (d) => { S.date = d.d; S.homeMode = 'day'; render(); centerStrip('setDate', true); },
+  calMonth: (d) => { S.calMonth = shiftMonth(S.calMonth || (S.date || today()).slice(0, 7), Number(d.n)); render(); },
+  nbMode: (d) => { const nb = S.nb; const rg = nbRange(); nb.mode = d.m; if (d.m === 'manual' && rg) { nb.mStart = rg.start; nb.mEnd = rg.start + rg.hours; } if (d.m === 'grid') { nb.sel = rg && !(rg.start % 1) && !(rg.hours % 1) ? Array.from({ length: rg.hours }, (_, i) => rg.start + i) : []; } render(); },
   newBooking: () => startNb({}),
   newAt: (d) => startNb({ date: d.date, start: Number(d.start), hours: Number(d.hours) }),
   openBooking: (d) => openSheet({ type: 'booking', id: d.id, live: true, amt: null, method: 'cash' }),
 
   nbCancel: () => { S.nb = null; render(); },
   nbBack: () => { captureNb(); S.nb.step = 1; render(); },
-  nbDate: (d) => { S.nb.date = d.d; S.nb.sel = []; render(); centerStrip('nbDate'); },
+  nbDate: (d) => { S.nb.date = d.d; S.nb.sel = []; S.nb.mStart = S.nb.mEnd = null; render(); centerStrip('nbDate'); },
   nbFindHours: (d) => { S.nb.findHours = Number(d.n); render(); },
-  nbPickFree: (d) => { const nb = S.nb; nb.date = d.date; nb.sel = Array.from({ length: Number(d.hours) }, (_, i) => Number(d.start) + i); render(); centerStrip('nbDate'); },
+  nbPickFree: (d) => { const nb = S.nb; nb.date = d.date; nbSetRange(Number(d.start), Number(d.hours)); render(); centerStrip('nbDate', true); },
   nbSlot: (d) => {
     const nb = S.nb, h = Number(d.h), s = S.settings;
     const ex = nbEditing();
@@ -780,7 +858,7 @@ const A = {
     else nb.sel = [h];
     render();
   },
-  nbNext: () => { S.nb.step = 2; window.scrollTo(0, 0); render(); },
+  nbNext: () => { const rg = nbRange(); if (!rg || !L.isFree(S.nb.date, rg.start, rg.hours, nbOthers(), S.settings)) return toast('الوقت ده مش فاضي', true); S.nb.step = 2; window.scrollTo(0, 0); render(); },
   nbCust: (d) => { captureNb(); const nb = S.nb; if (nb.customerId === d.id) { nb.customerId = null; nb.cName = ''; nb.cPhone = ''; } else { const c = custById(d.id); nb.customerId = d.id; nb.cName = c ? c.name : ''; nb.cPhone = c ? (c.phone || '') : ''; nb.saveVip = false; } render(); },
   nbSaveVip: () => { captureNb(); S.nb.saveVip = !S.nb.saveVip; render(); },
   nbPay: (d) => { captureNb(); S.nb.payMode = d.m; render(); },
@@ -927,14 +1005,17 @@ const IN = {
   custQ: (v) => { S.custQ = v; render(); },
 };
 const CH = {
-  setDate: (v) => { if (v) { S.date = v; render(); } },
-  nbDate: (v) => { if (v) { S.nb.date = v; S.nb.sel = []; render(); } },
+  nbDate: (v) => { if (v) { S.nb.date = v; S.nb.sel = []; S.nb.mStart = S.nb.mEnd = null; render(); centerStrip('nbDate', true); } },
+  nbFrom: (v) => { const nb = S.nb; nb.mStart = v === '' ? null : Number(v); if (nb.mStart != null && (nb.mEnd == null || nb.mEnd <= nb.mStart)) { const r = L.opRange(S.settings); nb.mEnd = Math.min(r.end, nb.mStart + Number(S.settings.defaultHours || 2)); } render(); },
+  nbTo: (v) => { S.nb.mEnd = v === '' ? null : Number(v); render(); },
 };
 
-function centerStrip(action) {
+function centerStrip(action, force) {
   const strip = document.getElementById('strip-' + action);
   const sel = strip && strip.querySelector('[aria-pressed="true"]');
-  if (sel) sel.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
+  if (!sel) return;
+  const a = strip.getBoundingClientRect(), b = sel.getBoundingClientRect();
+  if (force || b.left < a.left + 20 || b.right > a.right - 20) sel.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'auto' });
 }
 
 document.addEventListener('click', (e) => {

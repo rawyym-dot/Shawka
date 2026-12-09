@@ -10,6 +10,7 @@ import {
   serverTimestamp, writeBatch, query, orderBy, limit
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { firebaseConfig } from './firebase-config.js';
+import { stepsOf } from './logic.js';
 
 export const configured = !String(firebaseConfig.apiKey || '').startsWith('PUT_');
 
@@ -76,10 +77,9 @@ export class SlotConflict extends Error { constructor(h) { super('conflict'); th
 
 export async function saveBooking(me, data, existing) {
   const ref = existing ? doc(db, 'bookings', existing.id) : doc(collection(db, 'bookings'));
-  const newHours = [];
-  for (let i = 0; i < data.hours; i++) newHours.push(data.start + i);
-  const oldHours = [];
-  if (existing && existing.status !== 'cancelled') for (let i = 0; i < existing.hours; i++) oldHours.push(existing.start + i);
+  // كل نص ساعة ليها قفل لوحدها، فمستحيل حجزين يركبوا على بعض حتى لو اتسجلوا في نفس اللحظة
+  const newHours = stepsOf(data.start, data.hours);
+  const oldHours = existing && existing.status !== 'cancelled' ? stepsOf(existing.start, existing.hours) : [];
 
   await runTransaction(db, async (tx) => {
     const reads = await Promise.all(newHours.map(h => tx.get(doc(db, 'slots', slotId(data.date, h)))));
@@ -101,7 +101,7 @@ export async function saveBooking(me, data, existing) {
 
 export async function cancelBooking(me, b, reason) {
   const batch = writeBatch(db);
-  for (let i = 0; i < b.hours; i++) batch.delete(doc(db, 'slots', slotId(b.date, b.start + i)));
+  stepsOf(b.start, b.hours).forEach(h => batch.delete(doc(db, 'slots', slotId(b.date, h))));
   batch.update(doc(db, 'bookings', b.id), { status: 'cancelled', cancelReason: reason || '', cancelledAtMs: Date.now(), ...stamp(me) });
   await batch.commit();
 }
@@ -111,7 +111,7 @@ export async function deleteBooking(me, b, payments) {
   const batch = writeBatch(db);
   const { id, ...rest } = b;
   batch.set(doc(collection(db, 'trash')), { kind: 'booking', refId: id, data: rest, payments: payments.map(({ id: pid, ...p }) => ({ id: pid, ...p })), deletedBy: me.id, deletedByName: me.name, deletedAtMs: Date.now() });
-  if (b.status !== 'cancelled') for (let i = 0; i < b.hours; i++) batch.delete(doc(db, 'slots', slotId(b.date, b.start + i)));
+  if (b.status !== 'cancelled') stepsOf(b.start, b.hours).forEach(h => batch.delete(doc(db, 'slots', slotId(b.date, h))));
   payments.forEach(p => batch.delete(doc(db, 'payments', p.id)));
   batch.delete(doc(db, 'bookings', id));
   await batch.commit();
