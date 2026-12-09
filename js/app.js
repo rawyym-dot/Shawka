@@ -2,7 +2,7 @@
 import * as L from './logic.js';
 import * as DB from './db.js';
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const root = document.getElementById('app');
 const sheetRoot = document.getElementById('sheet-root');
 const toastRoot = document.getElementById('toast-root');
@@ -73,6 +73,11 @@ function agoText(ms) {
   return L.fmtShortDate(L.ymd(new Date(ms)));
 }
 
+// شكل ثابت للمبلغ وللوقت عشان ميتلخبطوش
+const amtTag = (n, extra = '') => `<span class="amt ${extra}">${I.coin()}${Math.round(Number(n) || 0).toLocaleString('en-US')} <small>${esc(S.settings.currency)}</small></span>`;
+const timeTag = (start, hours, big) => `<span class="tm ${big ? 'big' : ''}">${I.clock(big ? 18 : 15)}<span>${L.fmtHour(start)}</span><i class="arr">←</i><span>${L.fmtHour(start + hours)}</span></span>`;
+const stateBadge = (ps) => ps.state === 'paid' ? '<span class="badge paid">✓ مدفوع</span>' : ps.state === 'partial' ? '<span class="badge partial">عربون</span>' : '<span class="badge unpaid">لم يدفع</span>';
+
 // ===== أيقونات =====
 const svg = (p, sz = 22, sw = 1.9) => `<svg aria-hidden="true" width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
 const I = {
@@ -101,6 +106,8 @@ const I = {
   userPlus: (s = 20) => svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5"/><path d="M19 8v6M16 11h6"/>', s, 2),
   download: (s = 20) => svg('<path d="M12 4v11M7 10l5 5 5-5M4 20h16"/>', s, 2),
   logout: (s = 20) => svg('<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"/>', s, 2),
+  list: (s) => svg('<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.2"/><circle cx="4.5" cy="12" r="1.2"/><circle cx="4.5" cy="18" r="1.2"/>', s),
+  coin: (s = 15) => svg('<circle cx="12" cy="12" r="8.5"/><path d="M9.5 9.5h4a1.8 1.8 0 0 1 0 3.6h-3a1.8 1.8 0 0 0 0 3.6h4M12 7.5v1.8M12 16.7v1.8"/>', s, 2),
   ball: (s = 26) => svg('<circle cx="12" cy="12" r="9"/><path d="M12 7l4 3-1.5 4.5h-5L8 10z"/><path d="M12 3v4M21 10h-5M3 10h5M15 18l-.5-3.5M9 18l.5-3.5"/>', s, 1.8),
 };
 const pitchLines = `<svg class="lines" aria-hidden="true" viewBox="0 0 390 230" preserveAspectRatio="xMidYMid slice" fill="none" stroke="#fff" stroke-width="2"><rect x="14" y="10" width="362" height="260" rx="4"/><line x1="195" y1="10" x2="195" y2="270"/><circle cx="195" cy="140" r="50"/><rect x="14" y="80" width="56" height="120"/><rect x="320" y="80" width="56" height="120"/></svg>`;
@@ -108,7 +115,8 @@ const pitchLines = `<svg class="lines" aria-hidden="true" viewBox="0 0 390 230" 
 // ===== رسائل =====
 let toastTimer;
 function toast(msg, err) {
-  toastRoot.innerHTML = `<div class="toast ${err ? 'err' : ''}" role="status">${esc(msg)}</div>`;
+  msg = String(msg).replace(/\s*✓\s*$/, '');
+  toastRoot.innerHTML = `<div class="toast ${err ? 'err' : ''}" role="status"><span class="tico">${err ? '!' : I.check(16)}</span>${esc(msg)}</div>`;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { toastRoot.innerHTML = ''; }, 3200);
 }
@@ -156,16 +164,16 @@ function viewHTML() {
   if (S.phase === 'login') return off + loginView();
   if (S.phase === 'blocked') return blockedView();
   if (S.nb) return off + (S.nb.step === 1 ? nbStep1() : nbStep2());
-  const v = { home: homeView, customers: customersView, expenses: expensesView, reports: reportsView, settings: settingsView, alerts: alertsView }[S.view] || homeView;
+  const v = { home: homeView, bookings: bookingsView, customers: customersView, expenses: expensesView, reports: reportsView, settings: settingsView, alerts: alertsView }[S.view] || homeView;
   return off + v() + navHTML();
 }
 
 function navHTML() {
   const it = (v, label, icon) => `<button class="nav-item" data-a="go" data-v="${v}" ${S.view === v ? 'aria-current="page"' : ''}>${icon}${label}</button>`;
   return `<nav class="nav" aria-label="القائمة">
-    ${it('home', 'الحجوزات', I.cal())}${it('customers', 'العملاء', I.users())}
+    ${it('home', 'الرئيسية', I.cal())}${it('bookings', 'الحجوزات', I.list())}
     <div class="fab-wrap">${canEdit() ? `<button class="fab" data-a="newBooking" aria-label="حجز جديد">${I.plus()}</button>` : ''}</div>
-    ${it('expenses', 'المصاريف', I.wallet())}${it('reports', 'التقارير', I.chart())}
+    ${it('customers', 'العملاء', I.users())}${it('expenses', 'المصاريف', I.wallet())}
   </nav>`;
 }
 
@@ -227,7 +235,8 @@ function homeView() {
   return `<div class="screen">
   <header class="hero big">${pitchLines}
     <div class="hero-row"><div style="flex:1"><div class="hero-sub">${greet}</div><div class="hero-title">${esc(s.stadiumName)}</div></div>
-      <button class="icon-btn" data-a="go" data-v="alerts" aria-label="التنبيهات">${I.bell()}${unread ? `<span class="dot">${unread > 9 ? '9+' : unread}</span>` : ''}</button>
+      <button class="icon-btn" data-a="go" data-v="reports" aria-label="التقارير">${I.chart()}</button>
+      <button class="icon-btn ${unread ? 'ring' : ''}" data-a="go" data-v="alerts" aria-label="التنبيهات">${I.bell()}${unread ? `<span class="dot">${unread > 9 ? '9+' : unread}</span>` : ''}</button>
       <button class="icon-btn" data-a="go" data-v="settings" aria-label="الإعدادات">${I.gear()}</button></div>
     ${nextCard}
   </header>
@@ -305,25 +314,67 @@ function timelineHTML(date) {
       if (nowA > st) { const cut = Math.ceil(nowA / L.STEP) * L.STEP - st; st += cut; hrs -= cut; }
       if (hrs <= 0) return;
       const take = Math.min(hrs, s.defaultHours);
-      rows.push(`<div class="tl-row"><div class="tl-time">${L.fmtHour(st, false)}<small>${L.fmtHour(st).split(' ')[1]}</small></div>
-        <button class="free" ${canEdit() ? `data-a="newAt" data-date="${date}" data-start="${st}" data-hours="${take}"` : 'disabled'}><span>${L.freeLabel(hrs)} · لحد ${L.fmtHour(st + hrs)}</span>${canEdit() ? '<span>+ احجز</span>' : ''}</button></div>`);
+      rows.push(`<button class="free" ${canEdit() ? `data-a="newAt" data-date="${date}" data-start="${st}" data-hours="${take}"` : 'disabled'}>
+        <div>${timeTag(st, hrs)}<div class="small muted" style="margin-top:2px">${L.freeLabel(hrs)}</div></div>${canEdit() ? `<span class="free-add">${I.plus(16)}احجز</span>` : ''}</button>`);
     } else {
       const b = it.booking, ps = L.payState(b, S.payments);
       const live = nowA >= b.start && nowA < b.start + b.hours;
       const past = nowA >= b.start + b.hours;
-      const vip = vipOf(b.customerId);
-      const badge = ps.state === 'paid' ? '<span class="badge paid">مدفوع</span>' : ps.state === 'partial' ? '<span class="badge partial">عربون</span>' : '<span class="badge unpaid">لم يدفع</span>';
-      const sub = ps.state === 'partial' ? `لحد ${L.fmtHour(b.start + b.hours)} · دفع ${money(ps.paid)} من ${money(ps.total)}` : `لحد ${L.fmtHour(b.start + b.hours)} · ${L.hoursLabel(b.hours)} · ${money(ps.total)}`;
-      rows.push(`<div class="tl-row"><div class="tl-time" ${live ? 'style="color:var(--g700)"' : ''}>${L.fmtHour(b.start, false)}<small>${L.fmtHour(b.start).split(' ')[1]}</small></div>
-        <button class="bk ${live ? 'now' : ''} ${past ? 'past' : ''}" data-a="openBooking" data-id="${b.id}">
-          <div class="bk-top"><span class="bk-name">${esc(nameOf(b))}${vip ? ' <span class="star">★</span>' : ''}</span>${live ? '<span class="pill-live">دلوقتي</span>' : badge}</div>
-          <div class="bk-sub">${sub}</div>
-          ${ps.state === 'partial' ? `<div class="bar"><span style="width:${Math.min(100, Math.round(ps.paid / ps.total * 100))}%"></span></div>` : ''}
-        </button></div>`);
+      rows.push(`<button class="bk ${live ? 'now' : ''} ${past ? 'past' : ''}" data-a="openBooking" data-id="${b.id}">
+          <div class="bk-top">${timeTag(b.start, b.hours)}${live ? '<span class="pill-live">دلوقتي</span>' : stateBadge(ps)}</div>
+          <div class="bk-top" style="margin-top:6px"><span class="bk-name">${esc(nameOf(b))}${vipOf(b.customerId) ? ' <span class="star">★</span>' : ''}</span>${amtTag(ps.total)}</div>
+          ${ps.state === 'partial' ? `<div class="bk-sub" style="margin-top:4px">دفع ${money(ps.paid)} · باقي ${money(ps.remaining)}</div><div class="bar"><span style="width:${Math.min(100, Math.round(ps.paid / ps.total * 100))}%"></span></div>` : ''}
+        </button>`);
     }
   });
   if (!rows.length) return `<div class="empty">${I.ball(40)}<div>${date < td ? 'مكانش فيه حجوزات اليوم ده' : 'مفيش مواعيد متاحة'}</div></div>`;
   return `<div class="tl">${rows.join('')}</div>`;
+}
+
+// ===== تبويب الحجوزات =====
+const BK_FILTERS = [['upcoming', 'الجاية'], ['today', 'النهارده'], ['due', 'عليها فلوس'], ['past', 'اللي فاتت'], ['cancelled', 'ملغية']];
+function bookingsFiltered(f) {
+  const td = today(), now = Date.now();
+  let list = S.bookings.filter(b => (f === 'cancelled' ? b.status === 'cancelled' : b.status !== 'cancelled'));
+  if (f === 'upcoming') list = list.filter(b => bEndMs(b) > now);
+  if (f === 'today') list = list.filter(b => b.date === td);
+  if (f === 'past') list = list.filter(b => bEndMs(b) <= now);
+  if (f === 'due') list = list.filter(b => L.payState(b, S.payments).remaining > 0);
+  return list;
+}
+function bookingsView() {
+  const f = S.bkFilter || 'upcoming', q = (S.bkQ || '').trim(), qp = normPhone(q), td = today();
+  let list = bookingsFiltered(f);
+  if (q) list = list.filter(b => nameOf(b).includes(q) || (qp.length >= 3 && normPhone(phoneOf(b)).includes(qp)));
+  const asc = f === 'upcoming' || f === 'today';
+  list.sort((a, b) => (a.date.localeCompare(b.date) || a.start - b.start) * (asc ? 1 : -1));
+  const groups = [];
+  list.forEach(b => { const g = groups[groups.length - 1]; if (g && g.date === b.date) g.list.push(b); else groups.push({ date: b.date, list: [b] }); });
+  const upcoming = bookingsFiltered('upcoming').length;
+  const card = (b) => {
+    const ps = L.payState(b, S.payments), ph = phoneOf(b), cancelled = b.status === 'cancelled';
+    return `<div class="bcard ${cancelled ? 'cancelled' : ''}">
+      <button class="bcard-main" data-a="openBooking" data-id="${b.id}">
+        <div class="bk-top">${timeTag(b.start, b.hours, true)}${cancelled ? '<span class="badge muted">ملغي</span>' : stateBadge(ps)}</div>
+        <div class="bk-top" style="margin-top:8px"><span class="bk-name">${esc(nameOf(b))}${vipOf(b.customerId) ? ' <span class="star">★</span>' : ''}</span>${amtTag(ps.total, 'lg')}</div>
+        <div class="small muted" style="margin-top:2px">${L.hoursLabel(b.hours)}${ps.state === 'partial' ? ` · دفع ${money(ps.paid)} · <b style="color:var(--amber)">باقي ${money(ps.remaining)}</b>` : ''}</div>
+      </button>
+      ${!cancelled ? `<div class="bcard-actions">
+        ${ph ? `<a class="act" href="tel:${esc(ph)}" aria-label="اتصال">${I.phone(19)}<span>اتصال</span></a><a class="act wa" target="_blank" rel="noopener" href="https://wa.me/${waPhone(ph)}" aria-label="واتساب">${I.wa(19)}<span>واتساب</span></a>` : ''}
+        ${canEdit() && ps.remaining > 0 ? `<button class="act pay" data-a="openBooking" data-id="${b.id}">${I.money(19)}<span>دفعة</span></button>` : ''}
+        <button class="act" data-a="openBooking" data-id="${b.id}">${I.edit(18)}<span>تفاصيل</span></button>
+      </div>` : ''}
+    </div>`;
+  };
+  return `<div class="screen">${compactHero('الحجوزات', `${upcoming} حجز جاي`)}
+  <div class="section">
+    <div class="search">${I.search()}<input id="bkQ" data-in="bkQ" placeholder="دوّر بالاسم أو الموبايل" value="${esc(S.bkQ || '')}" aria-label="بحث في الحجوزات"></div>
+    <div class="chips scrollx" style="margin:10px 0 14px">${BK_FILTERS.map(([k, l]) => `<button class="chip" style="height:36px;flex:none" data-a="bkFilter" data-f="${k}" aria-pressed="${f === k}">${l} <small style="opacity:.7">${bookingsFiltered(k).length}</small></button>`).join('')}</div>
+    ${groups.length ? groups.map(g => { const d = L.parseYmd(g.date); const rel = g.date === td ? 'النهارده' : g.date === L.addDays(td, 1) ? 'بكرة' : g.date === L.addDays(td, -1) ? 'امبارح' : '';
+      return `<div class="lday"><span class="dh-num sm">${d.getDate()}</span><div style="flex:1"><b>${L.dayName(g.date)}${rel ? ` <span class="rel">${rel}</span>` : ''}</b><small>${L.monthName(d.getMonth())} ${d.getFullYear()}</small></div><span class="badge vip">${g.list.length} حجز</span></div>
+      <div class="list" style="margin-bottom:16px">${g.list.map(card).join('')}</div>`; }).join('')
+      : `<div class="empty">${I.ball(44)}<div>${q ? 'مفيش حجوزات بالاسم ده' : f === 'upcoming' ? 'مفيش حجوزات جاية — دوس + عشان تحجز' : 'مفيش حجوزات هنا'}</div></div>`}
+  </div></div>`;
 }
 
 // ===== حجز جديد =====
@@ -332,7 +383,7 @@ function startNb(opts = {}) {
   S.nb = { step: 1, date: opts.date || S.date || td, sel: [], editId: null, customerId: opts.customerId || null, cName: '', cPhone: '', saveVip: false, payMode: 'deposit', amount: null, amountOther: '', method: 'cash', manual: false, manualTotal: '', notes: '', custQ: '', findHours: S.settings.defaultHours };
   if (opts.customerId && custById(opts.customerId)) { S.nb.cName = custById(opts.customerId).name || ''; S.nb.cPhone = custById(opts.customerId).phone || ''; }
   if (opts.name) { S.nb.cName = opts.name; S.nb.cPhone = opts.phone || ''; }
-  S.nb.mode = 'grid'; S.nb.mStart = null; S.nb.mEnd = null;
+  S.nb.mode = 'manual'; S.nb.mStart = null; S.nb.mEnd = null;
   if (opts.start != null) nbSetRange(Number(opts.start), Number(opts.hours || S.settings.defaultHours));
   if (opts.edit) {
     const b = opts.edit;
@@ -346,8 +397,7 @@ function startNb(opts = {}) {
 // لو الوقت فيه نص ساعة يبقى وقت يدوي، غير كده من الجدول
 function nbSetRange(start, hours) {
   const nb = S.nb;
-  if (start % 1 || hours % 1) { nb.mode = 'manual'; nb.mStart = start; nb.mEnd = start + hours; nb.sel = []; }
-  else { nb.mode = 'grid'; nb.sel = Array.from({ length: hours }, (_, i) => start + i); nb.mStart = start; nb.mEnd = start + hours; }
+  nb.mode = 'manual'; nb.sel = []; nb.mStart = start; nb.mEnd = start + hours;
 }
 function nbRange() {
   const nb = S.nb;
@@ -372,50 +422,47 @@ function nbPricing() {
 function nbStep1() {
   const nb = S.nb, s = S.settings, td = today();
   const ex = nbEditing();
-  const others = ex ? S.bookings.filter(b => b.id !== ex.id) : S.bookings;
-  const slots = L.daySlots(nb.date, others, s);
-  const nowA = nb.date === td ? nowAbsFor(td) : (nb.date < td ? 1e9 : -1e9);
-  const f = nb.mode === 'manual' ? null : L.findNextFree(td, nowAbsFor(td), nb.findHours, others, s);
+  const others = nbOthers();
   const r = L.opRange(s);
-
-  // تقسيم الساعات لفترات متتالية (نهار / ليل)
-  const groups = [];
-  slots.forEach(sl => { const g = groups[groups.length - 1]; if (g && g.period === sl.period) g.slots.push(sl); else groups.push({ period: sl.period, slots: [sl] }); });
-  const groupsHTML = groups.map(g => `<div class="period-head"><span>${g.period === 'day' ? `<span style="color:var(--gold-deep)">${I.sun()}</span>نهار` : `<span style="color:var(--g900)">${I.moon()}</span>ليل بالإضاءة`}</span><span class="small muted">${money(g.period === 'day' ? s.dayPrice : s.nightPrice)} / ساعة</span></div>
-    <div class="slotgrid">${g.slots.map(sl => {
-      const sel = nb.sel.includes(sl.h);
-      if (sl.booking) return `<button class="slot taken" disabled><b>${L.fmtHour(sl.h, false)}</b><span>${esc(nameOf(sl.booking))}</span></button>`;
-      const past = sl.h + 1 <= nowA;
-      return `<button class="slot ${past ? 'past' : ''}" data-a="nbSlot" data-h="${sl.h}" aria-pressed="${sel}">${L.fmtHour(sl.h)}${sel ? ' ✓' : ''}</button>`;
-    }).join('')}</div>`).join('');
-
-  const p = nbPricing();
-  const groupsB = L.summarizeBreakdown(p.breakdown);
+  const nowA = nb.date === td ? nowAbsFor(td) : (nb.date < td ? 1e9 : -1e9);
   const rg = nbRange();
   const okFree = rg ? L.isFree(nb.date, rg.start, rg.hours, others, s) : false;
   const clash = rg && !okFree ? L.activeBookings(others).filter(b => b.date === nb.date && rg.start < b.start + b.hours && b.start < rg.start + rg.hours) : [];
-  const opt = (from, to, val) => { let o = '<option value="">—</option>'; for (let h = from; h <= to; h += L.STEP) o += `<option value="${h}" ${val === h ? 'selected' : ''}>${L.fmtHour(h)}</option>`; return o; };
-  const manualHTML = `<div class="card" style="margin-top:12px"><h3>اختار الوقت بنفسك</h3>
-    <div class="grid2"><div class="field" style="margin:0"><label for="nbFrom">من</label><select class="input" id="nbFrom" data-ch="nbFrom">${opt(r.start, r.end - L.STEP, nb.mStart)}</select></div>
-    <div class="field" style="margin:0"><label for="nbTo">لحد</label><select class="input" id="nbTo" data-ch="nbTo">${opt(nb.mStart != null ? nb.mStart + L.STEP : r.start + L.STEP, r.end, nb.mEnd)}</select></div></div>
-    ${rg ? (okFree ? `<div class="small" style="color:var(--g700);font-weight:700;margin-top:10px">✓ الوقت ده فاضي · ${L.hoursLabel(rg.hours)}</div>` : `<div class="small" style="color:var(--red);font-weight:700;margin-top:10px">✗ الوقت ده فيه حجز: ${clash.map(b => esc(nameOf(b)) + ' (' + L.fmtRange(b.start, b.hours) + ')').join('، ') || 'خارج مواعيد الملعب'}</div>`) : '<div class="small muted" style="margin-top:10px">ممكن تختار بنص الساعة، زي 4:30 لحد 6:00</div>'}
-  </div>`;
-  const sum = rg ? `<div class="between"><b style="font-size:16px">${L.fmtRange(p.start, p.hours)} · ${L.hoursLabel(p.hours)}</b><b style="font-size:20px;color:var(--g700)">${money(p.total)}</b></div>
-    <div class="breakdown">${groupsB.map(g => `<span class="${g.period === 'day' ? 'd' : 'n'}">${L.hoursLabel(g.count)} ${g.period === 'day' ? 'نهار' : 'ليل'} ${L.fmtHour(g.from, false)}–${L.fmtHour(g.to)} · ${money(g.price * g.count)}</span>`).join('')}</div>
-    <button class="btn primary block" data-a="nbNext" ${okFree ? '' : 'disabled'}>${okFree ? 'التالي: بيانات العميل' : 'الوقت ده مش فاضي'}</button>`
-    : `<div class="muted" style="text-align:center;padding:10px 0 4px">${nb.mode === 'manual' ? 'اختار من إمتى لإمتى' : 'دوس على الساعات الفاضية اللي عايزها'}</div>`;
+  const opt = (from, to, val) => { let o = '<option value="">اختار</option>'; for (let h = from; h <= to; h += L.STEP) o += `<option value="${h}" ${val === h ? 'selected' : ''}>${L.fmtHour(h)}</option>`; return o; };
+  const f = L.findNextFree(nb.date === td || nb.date < td ? td : nb.date, nb.date === td || nb.date < td ? nowAbsFor(td) : r.start, rg ? rg.hours : Number(s.defaultHours), others, s);
 
-  return `<div style="padding-bottom:${rg ? 190 : 80}px">
-  ${compactHero(ex ? 'تعديل الحجز' : 'حجز جديد', 'خطوة 1 من 2 · اختار الميعاد', '', 'nbCancel')}
+  // مواعيد اليوم: المحجوز والفاضي
+  const items = L.dayTimeline(nb.date, others, s).map(it => {
+    if (it.type === 'booking') return `<div class="taken">${timeTag(it.start, it.hours)}<span class="taken-name">${esc(nameOf(it.booking))}</span></div>`;
+    let st = it.start, hrs = it.hours;
+    if (nowA > st) { const c = Math.ceil(nowA / L.STEP) * L.STEP - st; st += c; hrs -= c; }
+    if (hrs <= 0) return '';
+    return `<button class="free" data-a="nbPickFree" data-date="${nb.date}" data-start="${st}" data-hours="${Math.min(hrs, Number(s.defaultHours))}"><div>${timeTag(st, hrs)}<div class="small muted" style="margin-top:2px">${L.freeLabel(hrs)}</div></div><span class="free-add">اختار</span></button>`;
+  }).join('');
+
+  const p = nbPricing();
+  const groupsB = L.summarizeBreakdown(p.breakdown);
+  const sum = rg ? `<div class="between">${timeTag(p.start, p.hours, true)}${amtTag(p.total, 'xl')}</div>
+    <div class="breakdown">${groupsB.map(g => `<span class="${g.period === 'day' ? 'd' : 'n'}">${g.period === 'day' ? I.sun(13) : I.moon(13)} ${L.hoursLabel(g.count)} ${g.period === 'day' ? 'نهار' : 'ليل'} = <b>${money(g.price * g.count)}</b></span>`).join('')}</div>
+    <button class="btn primary block" data-a="nbNext" ${okFree ? '' : 'disabled'}>${okFree ? 'التالي: بيانات اللي حاجز' : 'الوقت ده مش فاضي'}</button>`
+    : `<div class="muted" style="text-align:center;padding:10px 0 4px">اختار من إمتى لإمتى</div>`;
+
+  return `<div style="padding-bottom:${rg ? 200 : 80}px">
+  ${compactHero(ex ? 'تعديل الحجز' : 'حجز جديد', 'خطوة 1 من 2 · اختار اليوم والوقت', '', 'nbCancel')}
   <div style="height:12px"></div>${dateStrip(nb.date, 'nbDate', true)}
-  <div class="section" style="padding-top:8px"><label class="row small" style="gap:8px"><span class="muted" style="white-space:nowrap">تاريخ تاني:</span><input type="date" class="input" style="height:40px;font-size:14px" data-ch="nbDate" value="${nb.date}" aria-label="اختار تاريخ"></label>
-    <div class="seg" style="margin-top:10px">${[['grid', 'من الجدول'], ['manual', 'وقت يدوي']].map(([k, l]) => `<button data-a="nbMode" data-m="${k}" aria-pressed="${nb.mode === k}">${l}</button>`).join('')}</div></div>
-  <div class="section" style="padding-top:0">
-    ${nb.mode === 'manual' ? manualHTML : `
-    <div class="row" style="gap:6px;margin-top:10px"><span class="small muted">دوّر على أقرب:</span>${[1, 2, 3].map(n => `<button class="chip" style="height:34px;padding:0 10px;font-size:13px" data-a="nbFindHours" data-n="${n}" aria-pressed="${nb.findHours === n}">${L.hoursLabel(n)}</button>`).join('')}</div>
-    ${f ? `<button class="find-free" data-a="nbPickFree" data-date="${f.date}" data-start="${f.start}" data-hours="${f.hours}"><span style="color:var(--gold-text)">${I.search()}</span><span style="flex:1;font-size:13px">أقرب ${L.freeLabel(f.hours)}: <b>${f.date === td ? 'النهارده' : esc(L.fmtDate(f.date))} ${L.fmtRange(f.start, f.hours)}</b></span><b class="small" style="color:var(--gold-text)">اختار</b></button>` : '<div class="find-free">مفيش فترة فاضية بالطول ده في الأسبوعين الجايين</div>'}
-    ${groupsHTML}
-    <div class="legend"><span><i style="border:1.5px solid #86EFAC;background:#fff"></i>فاضي</span><span><i style="background:var(--soft)"></i>محجوز</span><span><i style="background:var(--g900)"></i>اختيارك</span></div>`}
+  <div class="section" style="padding-top:8px">
+    <label class="row small" style="gap:8px"><span class="muted" style="white-space:nowrap">تاريخ تاني:</span><input type="date" class="input" style="height:40px;font-size:14px" data-ch="nbDate" value="${nb.date}" aria-label="اختار تاريخ"></label>
+    <div class="card" style="margin-top:12px"><h3>الوقت · ${esc(L.fmtDate(nb.date))}</h3>
+      <div class="fromto">
+        <div class="ft"><label for="nbFrom">من</label><select class="input" id="nbFrom" data-ch="nbFrom">${opt(r.start, r.end - L.STEP, nb.mStart)}</select></div>
+        <span class="ft-arrow">←</span>
+        <div class="ft"><label for="nbTo">لحد</label><select class="input" id="nbTo" data-ch="nbTo">${opt(nb.mStart != null ? nb.mStart + L.STEP : r.start + L.STEP, r.end, nb.mEnd)}</select></div>
+      </div>
+      <div class="chips" style="margin-top:10px">${[1, 1.5, 2, 3].map(n => `<button class="chip" style="height:36px;font-size:13px" data-a="nbDur" data-n="${n}" aria-pressed="${!!rg && rg.hours === n}">${L.hoursLabel(n)}</button>`).join('')}</div>
+      ${rg ? (okFree ? `<div class="okline">${I.check(16)} الوقت ده فاضي · ${L.hoursLabel(rg.hours)}</div>` : `<div class="badline">✗ فيه حجز في الوقت ده: ${clash.map(b => esc(nameOf(b)) + ' (' + L.fmtRange(b.start, b.hours) + ')').join('، ') || 'خارج مواعيد الملعب'}</div>`) : ''}
+    </div>
+    ${f && !(rg && okFree) ? `<button class="find-free" data-a="nbPickFree" data-date="${f.date}" data-start="${f.start}" data-hours="${f.hours}"><span style="color:var(--gold-text)">${I.search()}</span><span style="flex:1;font-size:13px">أقرب ${L.freeLabel(f.hours)}: <b>${f.date === td ? 'النهارده' : esc(L.fmtDate(f.date))} ${L.fmtRange(f.start, f.hours)}</b></span><b class="small" style="color:var(--gold-text)">اختار</b></button>` : ''}
+    <div class="card" style="margin-top:12px"><h3>مواعيد اليوم ده</h3><div class="tl">${items || '<div class="small muted">مفيش مواعيد</div>'}</div></div>
   </div></div>
   <div class="sumbar">${sum}</div>`;
 }
@@ -653,11 +700,26 @@ function expensesView() {
   return `<div class="screen">${compactHero('المصاريف', `${L.monthName(m - 1)} ${y}`, canEdit() ? `<button class="icon-btn" data-a="addExpense" aria-label="مصروف جديد">${I.plus(22)}</button>` : '')}
   <div class="section">
     <div class="between" style="margin-bottom:12px"><button class="icon-btn light" data-a="expMonth" data-n="-1" aria-label="الشهر اللي فات">${I.back(20)}</button><b>${L.monthName(m - 1)} ${y}</b><button class="icon-btn light" data-a="expMonth" data-n="1" aria-label="الشهر الجاي">${I.next(20)}</button></div>
+    ${canEdit() ? quickExpense() : ''}
     <div class="grid2"><div class="kpi dark"><small>مصاريف الشهر</small><strong>${money(total)}</strong></div><div class="kpi"><small>الصافي (المحصّل − المصاريف)</small><strong style="color:${sum.net >= 0 ? 'var(--g700)' : 'var(--red)'}">${money(sum.net)}</strong></div></div>
     ${Object.keys(byCat).length ? `<div class="chips" style="margin-top:12px">${Object.entries(byCat).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<span class="chip" style="height:auto;padding:6px 12px;display:inline-flex;gap:6px;align-items:center">${esc(k)} <b>${money(v)}</b></span>`).join('')}</div>` : ''}
     <div class="list" style="margin-top:14px">${list.length ? list.map(e => `<button class="lrow" data-a="openExpense" data-id="${e.id}"><span class="ico" style="background:var(--red-bg);color:var(--red)">${I.wallet(20)}</span><div class="grow"><div class="t">${esc(e.category)}${e.note ? ' · <span style="font-weight:500">' + esc(e.note) + '</span>' : ''}</div><div class="s">${esc(L.fmtDate(e.date))}${e.createdByName ? ' · ' + esc(e.createdByName) : ''}</div></div><b>${money(e.amount)}</b></button>`).join('') : `<div class="empty">${I.wallet(40)}<div>مفيش مصاريف الشهر ده</div></div>`}</div>
   </div></div>`;
 }
+function quickExpense() {
+  const q = S.qe = S.qe || {};
+  const cats = S.settings.expenseCategories;
+  if (!q.cat || !cats.includes(q.cat)) q.cat = cats[0];
+  return `<div class="card addexp" style="margin-bottom:14px"><h3>${I.plus(18)} سجّل مصروف جديد</h3>
+    <div class="flabel">البند</div>
+    <div class="chips" style="margin:6px 0 10px">${cats.map(c => `<button class="chip" style="height:36px;font-size:13px" data-a="qeCat" data-c="${esc(c)}" aria-pressed="${q.cat === c}">${esc(c)}</button>`).join('')}</div>
+    <div class="grid2"><div class="field" style="margin:0"><label for="qeAmount">المبلغ</label><input class="input" id="qeAmount" data-in="qe" data-k="amount" inputmode="numeric" placeholder="مثلاً 150" value="${esc(q.amount || '')}"></div>
+    <div class="field" style="margin:0"><label for="qeDate">التاريخ</label><input class="input" id="qeDate" type="date" data-in="qe" data-k="date" value="${esc(q.date || calToday())}"></div></div>
+    <div class="field" style="margin:10px 0 12px"><label for="qeNote">تفاصيل (اختياري)</label><input class="input" id="qeNote" data-in="qe" data-k="note" placeholder="مثلاً: فاتورة كهربا الشهر" value="${esc(q.note || '')}"></div>
+    <button class="btn primary block" data-a="qeSave">${I.check()}حفظ المصروف</button>
+  </div>`;
+}
+
 function expenseSheet(id) {
   const e = id ? S.expenses.find(x => x.id === id) : null;
   const sh = S.sheet;
@@ -697,7 +759,7 @@ function reportsView() {
   const top = {};
   L.activeBookings(S.bookings).filter(b => b.date >= from && b.date <= to).forEach(b => { const k = keyOf(b); top[k] = top[k] || { n: 0, name: nameOf(b), vip: vipOf(b.customerId) }; top[k].n++; });
   const topList = Object.values(top).sort((a, b) => b.n - a.n).slice(0, 5);
-  return `<div class="screen">${compactHero('التقارير', '')}
+  return `<div class="screen">${compactHero('التقارير', '', '', 'goHome')}
   <div class="section">
     <div class="chips" style="margin-bottom:12px">${[['today', 'النهارده'], ['week', 'الأسبوع'], ['month', 'الشهر'], ['lastmonth', 'الشهر اللي فات'], ['year', 'السنة']].map(([k, l]) => `<button class="chip" style="height:36px" data-a="rep" data-r="${k}" aria-pressed="${S.rep === k}">${l}</button>`).join('')}</div>
     <div class="grid2">
@@ -832,6 +894,12 @@ const A = {
   homeMode: (d) => { S.homeMode = d.m; S.calMonth = null; render(); if (d.m === 'day') centerStrip('setDate', true); },
   pickDay: (d) => { S.date = d.d; S.homeMode = 'day'; render(); centerStrip('setDate', true); },
   calMonth: (d) => { S.calMonth = shiftMonth(S.calMonth || (S.date || today()).slice(0, 7), Number(d.n)); render(); },
+  nbDur: (d) => {
+    const nb = S.nb, n = Number(d.n), r = L.opRange(S.settings);
+    if (nb.mStart == null) { const td = today(); const f = L.findNextFree(nb.date, nb.date === td ? nowAbsFor(td) : r.start, n, nbOthers(), S.settings, 1); nb.mStart = f && f.date === nb.date ? f.start : r.start; }
+    nb.mEnd = Math.min(r.end, nb.mStart + n); render();
+  },
+  bkFilter: (d) => { S.bkFilter = d.f; render(); },
   nbMode: (d) => { const nb = S.nb; const rg = nbRange(); nb.mode = d.m; if (d.m === 'manual' && rg) { nb.mStart = rg.start; nb.mEnd = rg.start + rg.hours; } if (d.m === 'grid') { nb.sel = rg && !(rg.start % 1) && !(rg.hours % 1) ? Array.from({ length: rg.hours }, (_, i) => rg.start + i) : []; } render(); },
   newBooking: () => startNb({}),
   newAt: (d) => startNb({ date: d.date, start: Number(d.start), hours: Number(d.hours) }),
@@ -935,6 +1003,18 @@ const A = {
     try { await DB.deleteCustomer(S.me, c); closeSheet(); toast('اتمسح'); } catch (e) { toast(errMsg(e), true); }
   },
 
+  qeCat: (d) => { S.qe = S.qe || {}; S.qe.cat = d.c; render(); },
+  qeSave: async (d, el) => {
+    const q = S.qe || {};
+    const amount = Number(q.amount), date = q.date || calToday();
+    if (!amount || amount <= 0) { toast('اكتب المبلغ', true); const a = document.getElementById('qeAmount'); if (a) a.focus(); return; }
+    el.disabled = true;
+    try {
+      await DB.addExpense(S.me, { amount, date, note: (q.note || '').trim(), category: q.cat });
+      DB.logActivity(S.me, 'expense', `${S.me.name} سجّل مصروف ${q.cat} ${money(amount)}`);
+      S.qe = { cat: q.cat }; S.expMonth = date.slice(0, 7); render(); toast('اتسجل المصروف ✓');
+    } catch (e) { el.disabled = false; toast(errMsg(e), true); }
+  },
   expMonth: (d) => { S.expMonth = shiftMonth(S.expMonth || calToday().slice(0, 7), Number(d.n)); render(); },
   addExpense: () => openSheet({ type: 'expense', id: null }),
   openExpense: (d) => openSheet({ type: 'expense', id: d.id }),
@@ -1000,6 +1080,8 @@ const A = {
 };
 
 const IN = {
+  bkQ: (v) => { S.bkQ = v; render(); },
+  qe: (v, el) => { S.qe = S.qe || {}; S.qe[el.dataset.k] = v; },
   nbName: () => { captureNb(); render(); },
   nbPhone: () => { captureNb(); render(); },
   custQ: (v) => { S.custQ = v; render(); },
