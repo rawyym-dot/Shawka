@@ -1,10 +1,10 @@
-// ⚠️ حط هنا بيانات مشروع Firebase بتاعك
-// من: Firebase Console › Project settings › Your apps › Web app › SDK setup and configuration
+// بيانات مشروع Firebase: shawka-20aaf
 export const firebaseConfig = {
-  apiKey: "PUT_YOUR_API_KEY",
-  authDomain: "PUT_YOUR_PROJECT.firebaseapp.com",
-  projectId: "PUT_YOUR_PROJECT_ID",
-  storageBucket: "PUT_YOUR_PROJECT.appspot.com",
-  messagingSenderId: "000000000000",
-  appId: "PUT_YOUR_APP_ID"
+  apiKey: "AIzaSyCfTqtNwe8z-XWEfPWaVyHZHOk56huVZ7Q",
+  authDomain: "shawka-20aaf.firebaseapp.com",
+  projectId: "shawka-20aaf",
+  storageBucket: "shawka-20aaf.firebasestorage.app",
+  messagingSenderId: "892922973067",
+  appId: "1:892922973067:web:d2da9971ab09af2c7ffd8e",
+  measurementId: "G-61BP477XT5"
 };

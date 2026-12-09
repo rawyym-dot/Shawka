@@ -2,7 +2,7 @@
 import * as L from './logic.js';
 import * as DB from './db.js';
 
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 const root = document.getElementById('app');
 const sheetRoot = document.getElementById('sheet-root');
 const toastRoot = document.getElementById('toast-root');
