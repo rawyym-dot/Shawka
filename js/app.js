@@ -2,7 +2,7 @@
 import * as L from './logic.js';
 import * as DB from './db.js';
 
-const VERSION = '1.6.0';
+const VERSION = '1.7.0';
 const root = document.getElementById('app');
 const sheetRoot = document.getElementById('sheet-root');
 const toastRoot = document.getElementById('toast-root');
@@ -358,8 +358,8 @@ function railHTML(date) {
 function dateStrip(sel, action, withCounts) {
   const td = today();
   const diff = Math.round((L.parseYmd(sel) - L.parseYmd(td)) / 86400000);
-  let from = -3; const count = 17;
-  if (diff < from || diff >= from + count) from = diff - 3;
+  let from = action === 'nbDate' ? 0 : -3; const count = 17;
+  if (diff < from || diff >= from + count) from = action === 'nbDate' ? Math.max(0, diff - 3) : diff - 3;
   let html = `<div class="datestrip" id="strip-${action}">`;
   for (let i = from; i < from + count; i++) {
     const d = L.addDays(td, i);
@@ -486,17 +486,36 @@ function bookingsView() {
 }
 
 // ===== حجز جديد =====
+// أول وقت ينفع يتحجز في اليوم ده (مفيش حجز في وقت فات)
+function minBookable(date) {
+  const td = today(), r = L.opRange(S.settings);
+  if (date < td) return Infinity;
+  if (date > td) return r.start;
+  return Math.max(r.start, Math.ceil(nowAbsFor(td) / L.STEP) * L.STEP);
+}
+function isPastSlotRaw(date, start) { return start < minBookable(date); }
+// هل الوقت ده فات؟ (الحجز اللي بيتعدّل بنفس ميعاده القديم مسموح)
+function isPastSlot(date, start) {
+  const ex = S.nb && nbEditing();
+  if (ex && ex.date === date && ex.start === start) return false;
+  return start < minBookable(date);
+}
+
 function startNb(opts = {}) {
   const td = today();
-  S.nb = { step: 1, date: opts.date || S.date || td, sel: [], editId: null, customerId: opts.customerId || null, cName: '', cPhone: '', saveVip: false, payMode: 'deposit', amount: null, amountOther: '', method: 'cash', manual: false, manualTotal: '', notes: '', custQ: '', findHours: S.settings.defaultHours };
+  let d0 = opts.date || S.date || td;
+  if (d0 < td && !opts.edit) d0 = td;
+  S.nb = { step: 1, date: d0, sel: [], editId: null, customerId: opts.customerId || null, cName: '', cPhone: '', saveVip: false, payMode: 'deposit', amount: null, amountOther: '', method: 'cash', manual: false, manualTotal: '', notes: '', custQ: '', findHours: S.settings.defaultHours };
   if (opts.customerId && custById(opts.customerId)) { S.nb.cName = custById(opts.customerId).name || ''; S.nb.cPhone = custById(opts.customerId).phone || ''; }
   if (opts.name) { S.nb.cName = opts.name; S.nb.cPhone = opts.phone || ''; }
   S.nb.mode = 'manual'; S.nb.mStart = null; S.nb.mEnd = null;
-  if (opts.start != null) nbSetRange(Number(opts.start), Number(opts.hours || S.settings.defaultHours));
+  if (opts.start != null && !isPastSlotRaw(d0, Number(opts.start))) nbSetRange(Number(opts.start), Number(opts.hours || S.settings.defaultHours));
   if (opts.edit) {
     const b = opts.edit;
     nbSetRange(b.start, b.hours);
     Object.assign(S.nb, { date: b.date, editId: b.id, customerId: vipOf(b.customerId) ? b.customerId : null, cName: nameOf(b), cPhone: phoneOf(b), notes: b.notes || '', manual: !!b.manualPrice, manualTotal: b.manualPrice ? String(b.total) : '' });
+    // حجز ميعاده فات: يتعدّل في بياناته بس (الاسم والموبايل والسعر والملاحظات)، مش في ميعاده
+    if (opts.dataOnly) { S.nb.step = 2; S.nb.dataOnly = true; }
   }
   closeSheet();
   window.scrollTo(0, 0);
@@ -534,8 +553,10 @@ function nbStep1() {
   const r = L.opRange(s);
   const nowA = nb.date === td ? nowAbsFor(td) : (nb.date < td ? 1e9 : -1e9);
   const rg = nbRange();
-  const okFree = rg ? L.isFree(nb.date, rg.start, rg.hours, others, s) : false;
-  const clash = rg && !okFree ? L.activeBookings(others).filter(b => b.date === nb.date && rg.start < b.start + b.hours && b.start < rg.start + rg.hours) : [];
+  const past = rg ? isPastSlot(nb.date, rg.start) : false;
+  const okFree = rg ? !past && L.isFree(nb.date, rg.start, rg.hours, others, s) : false;
+  const minS = (ex && ex.date === nb.date) ? Math.min(ex.start, minBookable(nb.date)) : minBookable(nb.date);
+  const clash = rg && !okFree && !past ? L.activeBookings(others).filter(b => b.date === nb.date && rg.start < b.start + b.hours && b.start < rg.start + rg.hours) : [];
   const opt = (from, to, val) => { let o = '<option value="">اختار</option>'; for (let h = from; h <= to; h += L.STEP) o += `<option value="${h}" ${val === h ? 'selected' : ''}>${L.fmtHour(h)}</option>`; return o; };
   const f = L.findNextFree(nb.date === td || nb.date < td ? td : nb.date, nb.date === td || nb.date < td ? nowAbsFor(td) : r.start, rg ? rg.hours : Number(s.defaultHours), others, s);
 
@@ -559,15 +580,15 @@ function nbStep1() {
   ${compactHero(ex ? 'تعديل الحجز' : 'حجز جديد', 'خطوة 1 من 2 · اختار اليوم والوقت', '', 'nbCancel')}
   <div style="height:12px"></div>${dateStrip(nb.date, 'nbDate', true)}
   <div class="section" style="padding-top:8px">
-    <label class="row small" style="gap:8px"><span class="muted" style="white-space:nowrap">تاريخ تاني:</span><input type="date" class="input" style="height:40px;font-size:14px" data-ch="nbDate" value="${nb.date}" aria-label="اختار تاريخ"></label>
+    <label class="row small" style="gap:8px"><span class="muted" style="white-space:nowrap">تاريخ تاني:</span><input type="date" class="input" style="height:40px;font-size:14px" data-ch="nbDate" value="${nb.date}" min="${td}" aria-label="اختار تاريخ"></label>
     <div class="card" style="margin-top:12px"><h3>الوقت · ${esc(L.fmtDate(nb.date))}</h3>
       <div class="fromto">
-        <div class="ft"><label for="nbFrom">من</label><select class="input" id="nbFrom" data-ch="nbFrom">${opt(r.start, r.end - L.STEP, nb.mStart)}</select></div>
+        <div class="ft"><label for="nbFrom">من</label><select class="input" id="nbFrom" data-ch="nbFrom">${opt(Math.min(minS, r.end - L.STEP), r.end - L.STEP, nb.mStart)}</select></div>
         <span class="ft-arrow">←</span>
         <div class="ft"><label for="nbTo">لحد</label><select class="input" id="nbTo" data-ch="nbTo">${opt(nb.mStart != null ? nb.mStart + L.STEP : r.start + L.STEP, r.end, nb.mEnd)}</select></div>
       </div>
       <div class="chips" style="margin-top:10px">${[1, 1.5, 2, 3].map(n => `<button class="chip" style="height:36px;font-size:13px" data-a="nbDur" data-n="${n}" aria-pressed="${!!rg && rg.hours === n}">${L.hoursLabel(n)}</button>`).join('')}</div>
-      ${rg ? (okFree ? `<div class="okline">${I.check(16)} الوقت ده فاضي · ${L.hoursLabel(rg.hours)}</div>` : `<div class="badline">✗ فيه حجز في الوقت ده: ${clash.map(b => esc(nameOf(b)) + ' (' + L.fmtRange(b.start, b.hours) + ')').join('، ') || 'خارج مواعيد الملعب'}</div>`) : ''}
+      ${rg ? (okFree ? `<div class="okline">${I.check(16)} الوقت ده فاضي · ${L.hoursLabel(rg.hours)}</div>` : past ? `<div class="badline">✗ الوقت ده فات — اختار وقت جاي</div>` : `<div class="badline">✗ فيه حجز في الوقت ده: ${clash.map(b => esc(nameOf(b)) + ' (' + L.fmtRange(b.start, b.hours) + ')').join('، ') || 'خارج مواعيد الملعب'}</div>`) : ''}
     </div>
     ${f && !(rg && okFree) ? `<button class="find-free" data-a="nbPickFree" data-date="${f.date}" data-start="${f.start}" data-hours="${f.hours}"><span style="color:var(--gold-text)">${I.search()}</span><span style="flex:1;font-size:13px">أقرب ${L.freeLabel(f.hours)}: <b>${f.date === td ? 'النهارده' : esc(L.fmtDate(f.date))} ${L.fmtRange(f.start, f.hours)}</b></span><b class="small" style="color:var(--gold-text)">اختار</b></button>` : ''}
     <div class="card" style="margin-top:12px"><h3>مواعيد اليوم ده</h3><div class="tl">${items || '<div class="small muted">مفيش مواعيد</div>'}</div></div>
@@ -607,7 +628,7 @@ function nbStep2() {
   const paidNow = nbPaidNow(p.total);
   const g = L.summarizeBreakdown(p.breakdown);
   return `<div class="screen" style="padding-bottom:110px">
-  ${compactHero(ex ? 'تعديل الحجز' : 'بيانات الحجز', `خطوة 2 من 2 · ${esc(L.fmtDate(nb.date))} · ${L.fmtRange(p.start, p.hours)}`, '', 'nbBack')}
+  ${compactHero(nb.dataOnly ? 'تعديل بيانات الحجز' : ex ? 'تعديل الحجز' : 'بيانات الحجز', nb.dataOnly ? `${esc(L.fmtDate(nb.date))} · ${L.fmtRange(p.start, p.hours)} · الميعاد فات ومش بيتغيّر` : `خطوة 2 من 2 · ${esc(L.fmtDate(nb.date))} · ${L.fmtRange(p.start, p.hours)}`, '', nb.dataOnly ? 'nbCancel' : 'nbBack')}
   <div class="section">
     ${custCard}
     ${payHTML}
@@ -653,6 +674,7 @@ async function nbSave(btn) {
   if (!cName) return toast('اكتب اسم اللي حاجز', true);
   const paidNow = ex ? 0 : nbPaidNow(p.total);
   if (paidNow < 0 || paidNow > p.total) return toast('المبلغ المدفوع أكبر من الإجمالي', true);
+  if (!nb.dataOnly && isPastSlot(nb.date, p.start)) return toast('مينفعش تحجز في وقت فات', true);
   if (!L.isFree(nb.date, p.start, p.hours, nbOthers(), s)) return toast('الوقت ده اتحجز، ارجع واختار وقت تاني', true);
   if (!S.online) return toast('تأكيد الحجز محتاج إنترنت عشان نتأكد إن الميعاد محدش حجزه', true);
   btn.disabled = true;
@@ -724,7 +746,9 @@ function bookingSheet(id) {
   </div>
   ${b.notes ? `<div class="card"><h3>ملاحظات</h3><div>${esc(b.notes)}</div></div>` : ''}
   <div class="small muted" style="margin:10px 2px">سجّله ${esc(b.createdByName || '')}${b.updatedByName && b.updatedByName !== b.createdByName ? ' · آخر تعديل ' + esc(b.updatedByName) : ''}</div>
-  ${canEdit() && !cancelled ? `<div class="grid2"><button class="btn ghost" data-a="editBooking" data-id="${b.id}">${I.edit()}تعديل الميعاد</button><button class="btn danger" data-a="cancelBooking" data-id="${b.id}">${I.ban()}إلغاء الحجز</button></div>` : ''}
+  ${canEdit() && !cancelled ? (bStartMs(b) <= Date.now()
+    ? `<button class="btn ghost block" data-a="editBookingData" data-id="${b.id}">${I.edit()}تعديل البيانات</button><div class="small muted" style="text-align:center;margin-top:6px">الحجز ده ميعاده بدأ أو فات، فبيتعدّل في بياناته بس</div>`
+    : `<div class="grid2"><button class="btn ghost" data-a="editBooking" data-id="${b.id}">${I.edit()}تعديل الميعاد</button><button class="btn danger" data-a="cancelBooking" data-id="${b.id}">${I.ban()}إلغاء الحجز</button></div>`) : ''}
   ${isAdmin() ? `<button class="btn danger block" style="margin-top:10px;height:44px;font-size:14px" data-a="deleteBooking" data-id="${b.id}">${I.trash()}مسح نهائي</button>` : ''}`;
 }
 
@@ -1073,7 +1097,7 @@ const A = {
     else nb.sel = [h];
     render();
   },
-  nbNext: () => { const rg = nbRange(); if (!rg || !L.isFree(S.nb.date, rg.start, rg.hours, nbOthers(), S.settings)) return toast('الوقت ده مش فاضي', true); S.nb.step = 2; window.scrollTo(0, 0); render(); },
+  nbNext: () => { const rg = nbRange(); if (rg && isPastSlot(S.nb.date, rg.start)) return toast('مينفعش تحجز في وقت فات', true); if (!rg || !L.isFree(S.nb.date, rg.start, rg.hours, nbOthers(), S.settings)) return toast('الوقت ده مش فاضي', true); S.nb.step = 2; window.scrollTo(0, 0); render(); },
   nbCust: (d) => { captureNb(); const nb = S.nb; if (nb.customerId === d.id) { nb.customerId = null; nb.cName = ''; nb.cPhone = ''; } else { const c = custById(d.id); nb.customerId = d.id; nb.cName = c ? c.name : ''; nb.cPhone = c ? (c.phone || '') : ''; nb.saveVip = false; } render(); },
   nbSaveVip: () => { captureNb(); S.nb.saveVip = !S.nb.saveVip; render(); },
   nbPay: (d) => { captureNb(); S.nb.payMode = d.m; render(); },
@@ -1101,6 +1125,7 @@ const A = {
     try { await DB.deletePayment(S.me, p); toast('اتمسحت الدفعة'); } catch (e) { toast(errMsg(e), true); }
   },
   editBooking: (d) => { const b = S.bookings.find(x => x.id === d.id); if (b) startNb({ edit: b }); },
+  editBookingData: (d) => { const b = S.bookings.find(x => x.id === d.id); if (b) startNb({ edit: b, dataOnly: true }); },
   cancelBooking: async (d) => {
     const b = S.bookings.find(x => x.id === d.id); if (!b) return;
     const reason = prompt(`إلغاء حجز ${nameOf(b)}؟\nاكتب السبب (اختياري):`, '');
