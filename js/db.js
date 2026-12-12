@@ -7,7 +7,7 @@ import {
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   collection, doc, onSnapshot, setDoc, addDoc, updateDoc, getDoc, runTransaction,
-  serverTimestamp, writeBatch, query, orderBy, limit
+  serverTimestamp, writeBatch, query, orderBy, limit, where, getDocs
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { firebaseConfig } from './firebase-config.js';
 import { stepsOf } from './logic.js';
@@ -51,18 +51,28 @@ export async function enter(username) {
 }
 
 // ===== الاستماع المباشر =====
-export function listenAll(handlers) {
+// التطبيق بيتابع لحظياً آخر كام شهر بس (win)، والأقدم بيتجاب من الأرشيف لما تحتاجه (التقارير / النسخة الاحتياطية)
+// win = { bookings: 'YYYY-MM-DD', payments: 'YYYY-MM-DD', expenses: 'YYYY-MM-DD' }
+const mapSnap = (snap) => snap.docs.map(d => ({ id: d.id, ...d.data() }));
+export function listenAll(handlers, win) {
   const unsubs = [];
-  const map = (snap) => snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  const map = mapSnap;
   const on = (ref, key) => unsubs.push(onSnapshot(ref, (snap) => handlers[key](map(snap), snap.metadata), (err) => handlers.error && handlers.error(key, err)));
-  on(collection(db, 'bookings'), 'bookings');
+  on(query(collection(db, 'bookings'), where('date', '>=', win.bookings)), 'bookings');
   on(collection(db, 'customers'), 'customers');
-  on(collection(db, 'payments'), 'payments');
-  on(collection(db, 'expenses'), 'expenses');
+  on(query(collection(db, 'payments'), where('date', '>=', win.payments)), 'payments');
+  on(query(collection(db, 'expenses'), where('date', '>=', win.expenses)), 'expenses');
   on(query(collection(db, 'activity'), orderBy('atMs', 'desc'), limit(80)), 'activity');
   unsubs.push(onSnapshot(doc(db, 'settings', 'reads'), (s) => handlers.reads && handlers.reads(s.exists() ? (s.data().ids || {}) : {}), () => {}));
   unsubs.push(onSnapshot(doc(db, 'settings', 'main'), (s) => handlers.settings(s.exists() ? s.data() : null), (err) => handlers.error && handlers.error('settings', err)));
   return () => unsubs.forEach(u => u());
+}
+
+// الأرشيف: كل اللي أقدم من فترة المتابعة اللحظية (بيتقري مرة واحدة لما تطلبه)
+export async function loadArchive(win) {
+  const get = (name, before) => getDocs(query(collection(db, name), where('date', '<', before))).then(mapSnap);
+  const [bookings, payments, expenses] = await Promise.all([get('bookings', win.bookings), get('payments', win.payments), get('expenses', win.expenses)]);
+  return { bookings, payments, expenses };
 }
 
 const stamp = (me) => ({ updatedAt: serverTimestamp(), updatedBy: me.id, updatedByName: me.name });

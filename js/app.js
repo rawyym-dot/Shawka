@@ -2,7 +2,7 @@
 import * as L from './logic.js';
 import * as DB from './db.js';
 
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 const root = document.getElementById('app');
 const sheetRoot = document.getElementById('sheet-root');
 const toastRoot = document.getElementById('toast-root');
@@ -19,7 +19,42 @@ const S = {
   view: 'home', date: null, nb: null, sheet: null,
   custQ: '', custFilter: 'all', expMonth: null, rep: 'month',
   online: navigator.onLine, alerts: [], setupDone: true, unsub: null,
+  live: { bookings: [], payments: [], expenses: [] },
+  arch: { state: 'none', bookings: [], payments: [], expenses: [] },
 };
+
+// ===== المتابعة اللحظية لآخر 6 شهور بس، والأقدم أرشيف بيتحمّل عند الطلب =====
+// كده التطبيق يفضل سريع وقراءات Firebase قليلة مهما السنين عدّت
+const LIVE_MONTHS = 6;
+function liveWindow() {
+  const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - LIVE_MONTHS);
+  const b = L.ymd(d);
+  d.setMonth(d.getMonth() - 2); // الدفعات: شهرين زيادة عشان العربون اللي بيتدفع قبل ميعاد الحجز
+  return { bookings: b, payments: L.ymd(d), expenses: b };
+}
+S.win = liveWindow();
+function mergeData() {
+  const join = (a, b) => { const m = new Map(); a.forEach(x => m.set(x.id, x)); b.forEach(x => m.set(x.id, x)); return [...m.values()]; };
+  S.bookings = join(S.arch.bookings, S.live.bookings);
+  S.payments = join(S.arch.payments, S.live.payments);
+  S.expenses = join(S.arch.expenses, S.live.expenses);
+}
+let archPromise = null;
+function ensureArchive() {
+  if (S.arch.state === 'done') return Promise.resolve();
+  if (archPromise) return archPromise;
+  S.arch.state = 'loading';
+  archPromise = DB.loadArchive(S.win).then(a => {
+    Object.assign(S.arch, a, { state: 'done' }); mergeData(); S.alerts = computeAlerts(); render(); if (S.sheet) renderSheet();
+  }).catch(e => {
+    S.arch.state = 'error'; archPromise = null; render(); toast('معرفتش أجيب البيانات القديمة — اتأكد من النت وجرّب تاني', true); throw e;
+  });
+  return archPromise;
+}
+const needsArchive = (from) => from < S.win.bookings;
+const archNote = (what) => S.arch.state === 'done' ? '' : S.arch.state === 'loading'
+  ? `<div class="small muted" style="text-align:center;margin:8px 0">بيحمّل البيانات القديمة...</div>`
+  : `<button class="btn ghost sm block" style="margin:8px 0" data-a="loadArchive">${what}</button>`;
 
 // ===== أدوات =====
 const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -715,6 +750,7 @@ function customersView() {
   <div class="section">
     <div class="search">${I.search()}<input id="custQ" data-in="custQ" placeholder="دوّر على أي حد حجز قبل كده" value="${esc(S.custQ)}" aria-label="بحث"></div>
     <div class="chips" style="margin:10px 0 12px">${[['all', 'الكل'], ['due', 'عليهم فلوس']].map(([k, l]) => `<button class="chip" style="height:36px" data-a="custFilter" data-f="${k}" aria-pressed="${S.custFilter === k}">${l}</button>`).join('')}</div>
+    ${archNote(`الحسابات دي لآخر ${LIVE_MONTHS} شهور — اعرض الأقدم كمان`)}
     <div class="flabel" style="margin-bottom:8px">★ المميزين</div>
     <div class="list">${vl.length ? vl.map(vRow).join('') : `<div class="small muted">${q ? 'مفيش مميز بالاسم ده' : 'لسه مفيش مميزين — ضيفهم من الزرار اللي فوق أو وإنت بتحجز'}</div>`}</div>
     ${suggest.length ? `<div class="flabel" style="margin:18px 0 8px">بيحجزوا كتير — تضيفهم للمميزين؟</div><div class="list">${suggest.map(pRow).join('')}</div>` : ''}
@@ -738,7 +774,7 @@ function customerSheet(id) {
   ${c.phone ? `<div class="row" style="margin-top:12px"><a class="btn ghost sm" href="tel:${esc(c.phone)}">${I.phone(18)}اتصال</a><a class="btn ghost sm" target="_blank" rel="noopener" href="https://wa.me/${waPhone(c.phone)}">${I.wa(18)}واتساب</a></div>` : ''}
   ${canEdit() ? `<button class="btn primary block" style="margin-top:12px" data-a="newForCustomer" data-id="${c.id}">${I.plus(20)}حجز جديد ليه</button>
   <div class="card" style="margin-top:12px"><h3>البيانات</h3><div class="field"><label for="cName">الاسم</label><input class="input" id="cName" value="${esc(c.name)}"></div><div class="field"><label for="cPhone">الموبايل</label><input class="input" id="cPhone" dir="ltr" inputmode="tel" value="${esc(c.phone || '')}"></div><div class="field"><label for="cNotes">ملاحظات</label><input class="input" id="cNotes" value="${esc(c.notes || '')}"></div><button class="btn dark block" data-a="saveCustomer" data-id="${c.id}">حفظ</button></div>` : ''}
-  <div class="card"><h3>الحجوزات</h3>${historyList(hist)}</div>
+  <div class="card"><h3>الحجوزات</h3>${historyList(hist)}${archNote('اعرض الحجوزات الأقدم')}</div>
   ${canEdit() && vip ? `<button class="btn danger block" data-a="unVip" data-id="${c.id}">${I.ban()}شيله من المميزين</button>` : ''}`;
 }
 
@@ -750,7 +786,7 @@ function personSheet(key) {
   <div class="grid2"><div class="kpi"><small>الحجوزات</small><strong>${g.count}</strong></div><div class="kpi"><small>عليه</small><strong style="color:var(--amber)">${money(g.remaining)}</strong></div></div>
   ${g.phone ? `<div class="row" style="margin-top:12px"><a class="btn ghost sm" href="tel:${esc(g.phone)}">${I.phone(18)}اتصال</a><a class="btn ghost sm" target="_blank" rel="noopener" href="https://wa.me/${waPhone(g.phone)}">${I.wa(18)}واتساب</a><span class="small muted" dir="ltr">${esc(g.phone)}</span></div>` : ''}
   ${canEdit() ? `<div class="grid2" style="margin-top:12px"><button class="btn primary" data-a="makeVip" data-k="${esc(key)}">${I.star()}ضيفه للمميزين</button><button class="btn ghost" data-a="newForPerson" data-k="${esc(key)}">${I.plus(20)}حجز جديد</button></div>` : ''}
-  <div class="card" style="margin-top:12px"><h3>الحجوزات</h3>${historyList(all)}</div>`;
+  <div class="card" style="margin-top:12px"><h3>الحجوزات</h3>${historyList(all)}${archNote('اعرض الحجوزات الأقدم')}</div>`;
 }
 
 function addCustomerSheet() {
@@ -817,18 +853,37 @@ function reportRange() {
   if (S.rep === 'week') return [L.addDays(td, -6), td, 'آخر 7 أيام'];
   if (S.rep === 'lastmonth') { const ym = shiftMonth(td.slice(0, 7), -1); const [a, b] = monthRange(ym); return [a, b, 'الشهر اللي فات']; }
   if (S.rep === 'year') return [`${d.getFullYear()}-01-01`, `${d.getFullYear()}-12-31`, 'السنة دي'];
+  if (S.rep === 'all') return ['0000-01-01', '9999-12-31', 'كل السنين'];
+  if (String(S.rep).startsWith('y:')) { const y = S.rep.slice(2); return [`${y}-01-01`, `${y}-12-31`, 'سنة ' + y]; }
   const [a, b] = monthRange(td.slice(0, 7)); return [a, b, 'الشهر ده'];
+}
+function reportYears() {
+  const cur = new Date().getFullYear(), ys = new Set([cur]);
+  S.bookings.forEach(b => { const y = Number(String(b.date).slice(0, 4)); if (y > 2000) ys.add(y); });
+  S.expenses.forEach(e => { const y = Number(String(e.date).slice(0, 4)); if (y > 2000) ys.add(y); });
+  for (let y = 2026; y <= cur; y++) ys.add(y);
+  return [...ys].sort((a, b) => b - a);
 }
 function reportsView() {
   const [from, to] = reportRange();
+  if (needsArchive(from) && S.arch.state === 'none') ensureArchive().catch(() => {});
   const sum = L.periodSummary(from, to, S.bookings, S.payments, S.expenses);
+  const isYearish = S.rep === 'year' || S.rep === 'all' || String(S.rep).startsWith('y:');
   // أعمدة يومية
   let bars = '';
-  if (S.rep !== 'today' && S.rep !== 'year') {
+  if (S.rep !== 'today' && !isYearish) {
     const days = []; for (let d = from; d <= to; d = L.addDays(d, 1)) days.push(d);
     const vals = days.map(d => L.activeBookings(S.bookings).filter(b => b.date === d).reduce((t, b) => t + Number(b.total || 0), 0));
     const mx = Math.max(1, ...vals);
     bars = `<div class="card"><h3>إيراد كل يوم</h3><div class="bars">${days.map((d, i) => `<div title="${esc(L.fmtShortDate(d))}: ${money(vals[i])}"><span class="b ${d === today() ? 'today' : ''}" style="height:${Math.round(vals[i] / mx * 100)}%"></span>${days.length <= 10 || i % 5 === 0 ? `<small>${L.parseYmd(d).getDate()}</small>` : '<small>&nbsp;</small>'}</div>`).join('')}</div></div>`;
+  }
+  // كل السنين: ملخص كل سنة لوحدها — سنة معينة: ملخص كل شهر
+  let table = '';
+  if (S.rep === 'all' || String(S.rep).startsWith('y:') || S.rep === 'year') {
+    const rows = S.rep === 'all'
+      ? reportYears().map(y => ({ label: String(y), r: L.periodSummary(`${y}-01-01`, `${y}-12-31`, S.bookings, S.payments, S.expenses) }))
+      : Array.from({ length: 12 }, (_, m) => { const ym = `${from.slice(0, 4)}-${String(m + 1).padStart(2, '0')}`; const [a, b] = monthRange(ym); return { label: L.monthName(m), r: L.periodSummary(a, b, S.bookings, S.payments, S.expenses) }; }).filter(x => x.r.count || x.r.collected || x.r.expenses);
+    table = `<div class="card"><h3>${S.rep === 'all' ? 'كل سنة لوحدها' : 'كل شهر لوحده'}</h3>${rows.length ? rows.map(({ label, r }) => `<div class="kv"><span><b>${esc(label)}</b> · ${r.count} حجز<br><small class="muted">اتحصّل ${money(r.collected)} · مصاريف ${money(r.expenses)}</small></span><b style="color:${r.net < 0 ? 'var(--red)' : 'var(--g700)'}">${money(r.net)}</b></div>`).join('') : '<div class="small muted">مفيش بيانات</div>'}</div>`;
   }
   const due = L.activeBookings(S.bookings).map(b => ({ b, ps: L.payState(b, S.payments) })).filter(x => x.ps.remaining > 0 && bEndMs(x.b) <= Date.now()).sort((a, b) => b.b.date.localeCompare(a.b.date));
   const top = {};
@@ -836,7 +891,9 @@ function reportsView() {
   const topList = Object.values(top).sort((a, b) => b.n - a.n).slice(0, 5);
   return `<div class="screen">${compactHero('التقارير', '', '', 'goHome')}
   <div class="section">
-    <div class="chips" style="margin-bottom:12px">${[['today', 'النهارده'], ['week', 'الأسبوع'], ['month', 'الشهر'], ['lastmonth', 'الشهر اللي فات'], ['year', 'السنة']].map(([k, l]) => `<button class="chip" style="height:36px" data-a="rep" data-r="${k}" aria-pressed="${S.rep === k}">${l}</button>`).join('')}</div>
+    <div class="chips" style="margin-bottom:8px">${[['today', 'النهارده'], ['week', 'الأسبوع'], ['month', 'الشهر'], ['lastmonth', 'الشهر اللي فات'], ['year', 'السنة دي'], ['all', 'كل السنين']].map(([k, l]) => `<button class="chip" style="height:36px" data-a="rep" data-r="${k}" aria-pressed="${S.rep === k}">${l}</button>`).join('')}</div>
+    <div class="chips" style="margin-bottom:12px">${reportYears().map(y => `<button class="chip" style="height:32px" data-a="rep" data-r="y:${y}" aria-pressed="${S.rep === 'y:' + y}">${y}</button>`).join('')}</div>
+    ${needsArchive(from) ? archNote('حمّل البيانات القديمة') : ''}
     <div class="grid2">
       <div class="kpi"><small>قيمة الحجوزات</small><strong>${money(sum.revenue)}</strong></div>
       <div class="kpi"><small>اتحصّل فعلاً</small><strong style="color:var(--g700)">${money(sum.collected)}</strong></div>
@@ -845,8 +902,8 @@ function reportsView() {
       <div class="kpi"><small>عدد الحجوزات</small><strong>${sum.count}</strong></div>
       <div class="kpi"><small>الساعات (نهار / ليل)</small><strong>${sum.dayHours} / ${sum.nightHours}</strong></div>
     </div>
-    <div style="height:12px"></div>${bars}
-    <div class="card"><h3>فلوس لسه ما اتدفعتش (${due.length})</h3>${due.length ? `<div class="list">${due.slice(0, 30).map(({ b, ps }) => `<button class="lrow" data-a="openBooking" data-id="${b.id}" style="padding:10px"><div class="grow"><div class="t" style="font-size:14px">${esc(nameOf(b))}</div><div class="s">${esc(L.fmtShortDate(b.date))} · ${L.fmtRange(b.start, b.hours)}</div></div><span class="badge unpaid">${money(ps.remaining)}</span></button>`).join('')}</div>` : '<div class="small muted">كله مدفوع 👌</div>'}</div>
+    <div style="height:12px"></div>${bars}${table}
+    <div class="card"><h3>فلوس لسه ما اتدفعتش (${due.length})</h3>${S.arch.state !== 'done' ? `<div class="small muted" style="margin-bottom:6px">آخر ${LIVE_MONTHS} شهور — اختار «كل السنين» عشان تشوف الأقدم</div>` : ''}${due.length ? `<div class="list">${due.slice(0, 30).map(({ b, ps }) => `<button class="lrow" data-a="openBooking" data-id="${b.id}" style="padding:10px"><div class="grow"><div class="t" style="font-size:14px">${esc(nameOf(b))}</div><div class="s">${esc(L.fmtShortDate(b.date))}${b.date.slice(0, 4) !== calToday().slice(0, 4) ? ' ' + b.date.slice(0, 4) : ''} · ${L.fmtRange(b.start, b.hours)}</div></div><span class="badge unpaid">${money(ps.remaining)}</span></button>`).join('')}</div>` : '<div class="small muted">كله مدفوع 👌</div>'}</div>
     <div class="card"><h3>أكتر العملاء حجزاً</h3>${topList.length ? topList.map((t, i) => `<div class="kv"><span>${i + 1}. ${esc(t.name)}${t.vip ? ' <span class="star">★</span>' : ''}</span><b>${t.n} حجز</b></div>`).join('') : '<div class="small muted">مفيش بيانات للفترة دي</div>'}</div>
   </div></div>`;
 }
@@ -1148,7 +1205,9 @@ const A = {
   toggleNotif: (d) => { const n = { ...notifPrefs(), [d.k]: !notifPrefs()[d.k] }; S.settings.notify = n; S.alerts = computeAlerts(); render(); DB.saveSettings(S.me, { notify: n }).catch(e => toast(errMsg(e), true)); },
   addCat: async () => { const c = val('newCat'); if (!c) return; const list = [...new Set([...S.settings.expenseCategories, c])]; try { await DB.saveSettings(S.me, { expenseCategories: list }); } catch (e) { toast(errMsg(e), true); } },
   delCat: async (d) => { const list = S.settings.expenseCategories.filter((_, i) => i !== Number(d.i)); if (!list.length) return toast('لازم يفضل بند واحد على الأقل', true); try { await DB.saveSettings(S.me, { expenseCategories: list }); } catch (e) { toast(errMsg(e), true); } },
-  backup: () => {
+  loadArchive: () => { ensureArchive().catch(() => {}); render(); if (S.sheet) renderSheet(); },
+  backup: async () => {
+    try { toast('بيجهّز النسخة بكل السنين...'); await ensureArchive(); } catch (e) { return; }
     const data = { app: 'shouka', version: VERSION, exportedAt: new Date().toISOString(), settings: S.settings, customers: S.customers, bookings: S.bookings, payments: S.payments, expenses: S.expenses };
     const blob = new Blob([JSON.stringify(data, (k, v) => (v && typeof v === 'object' && typeof v.toDate === 'function' ? v.toDate().toISOString() : v), 2)], { type: 'application/json' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `shouka-backup-${calToday()}.json`; document.body.appendChild(a); a.click(); a.remove();
@@ -1229,15 +1288,15 @@ function startData() {
   let first = true;
   const changed = () => { S.alerts = computeAlerts(); if (S.nb) { if (S.nb.step === 1) render(); } else if (!isTyping() || S.view === 'customers') render(); if (S.sheet && S.sheet.live) renderSheet(); };
   S.unsub = DB.listenAll({
-    bookings: (l) => { S.bookings = l; changed(); },
+    bookings: (l) => { S.live.bookings = l; mergeData(); changed(); },
     customers: (l) => { S.customers = l; changed(); },
-    payments: (l) => { S.payments = l; changed(); },
-    expenses: (l) => { S.expenses = l; changed(); },
+    payments: (l) => { S.live.payments = l; mergeData(); changed(); },
+    expenses: (l) => { S.live.expenses = l; mergeData(); changed(); },
     activity: (l) => { S.activity = l; tickAlerts(); },
     reads: (m) => { S.reads = m; const prev = S._unread; S.alerts = computeAlerts(); S._unread = S.alerts.filter(a => !isRead(a.id)).length; if (prev !== S._unread && !S.nb && !isTyping()) render(); },
     settings: (d) => { S.settings = L.withDefaults(d); if (first) { first = false; S.date = S.date || today(); } changed(); },
     error: (k, err) => { console.warn(k, err); if (String(err.code).includes('permission')) toast('معندكش صلاحية تشوف ' + k, true); },
-  });
+  }, S.win);
   alertTimer = setInterval(tickAlerts, 30000);
 }
 
@@ -1248,7 +1307,7 @@ async function boot() {
   // مهم: منحمّلش أي بيانات غير بعد ما Firebase Auth يأكد الدخول
   DB.onAuth(async (user) => {
     if (!user) {
-      stopData(); S.me = null; S.sheet = null; S.nb = null; renderSheet();
+      stopData(); S.me = null; S.sheet = null; S.arch = { state: 'none', bookings: [], payments: [], expenses: [] }; archPromise = null; S.live = { bookings: [], payments: [], expenses: [] }; mergeData(); S.nb = null; renderSheet();
       try { S.setupDone = !!(await DB.getSetup()); } catch (e) { S.setupDone = true; }
       S.phase = 'login'; render(); return;
     }
