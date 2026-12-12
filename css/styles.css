@@ -418,3 +418,49 @@ button:active svg,a:active svg{transform:scale(.8)}
 /* v1.5: حركة الضغط بس (مش بتتعاد مع تحديث الشاشة) */
 .tap-pop{animation:pop .3s ease}
 .bspin{display:inline-block;width:18px;height:18px;border-radius:50%;border:3px solid rgba(19,38,26,.25);border-top-color:var(--ink);animation:rot .8s linear infinite;vertical-align:-4px}
+
+/* ===== v1.8: واتساب + خزنة اليوم + تقرير PDF ===== */
+.wa-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.wa-btn{flex:1;min-width:120px;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:42px;border-radius:12px;background:#128C4A;color:#fff;font-size:13px;font-weight:800;text-decoration:none}
+.wa-btn.due{background:var(--amber)}
+.wa-btn.light{background:#E7F6EC;color:#0E6B37}
+.wa-big{background:#128C4A;color:#fff;text-decoration:none}
+.booked-ok{text-align:center;padding:6px 0 16px}
+.booked-ok h2{margin:8px 0 2px;font-size:21px}
+.booked-ic{width:64px;height:64px;border-radius:50%;background:var(--g700);color:#fff;display:inline-flex;align-items:center;justify-content:center;animation:pop .4s ease}
+.cashbox{background:var(--g900);color:#fff;border-radius:22px;padding:16px;text-align:center;box-shadow:0 8px 22px rgba(20,83,45,.25)}
+.cashbox small{display:block;color:var(--g100);font-size:12px}
+.cashbox b{display:block;font-size:32px;line-height:1.3;color:var(--gold)}
+.cashbox span{font-size:12px;color:var(--g100)}
+.cashrow{width:100%;border:none;background:none;border-bottom:1px solid var(--line);padding:8px 0;text-align:right;color:var(--ink);align-items:center;gap:8px}
+.pdf-cta{display:flex;align-items:center;gap:12px;width:100%;background:#fff;border:1.5px dashed var(--gold-line);border-radius:16px;padding:12px 14px;margin-bottom:12px;color:var(--g900);text-align:right}
+.pdf-cta span{display:flex;flex-direction:column;font-weight:800;font-size:15px}
+.pdf-cta small{font-weight:500;font-size:12px;color:var(--muted)}
+.pdf-cta svg{flex:none;width:40px;height:40px;padding:9px;border-radius:12px;background:var(--gold-bg);color:var(--gold-text)}
+
+#print-root{display:none}
+@media print{
+  @page{size:A4;margin:12mm}
+  html,body{background:#fff!important}
+  #app,#sheet-root,#toast-root,.nav,.sumbar{display:none!important}
+  #print-root{display:block!important}
+  .pr{font-family:'Cairo',sans-serif;color:#13261A;direction:rtl;font-size:11pt;line-height:1.5}
+  .pr-head{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #15803D;padding-bottom:8px;margin-bottom:12px}
+  .pr-head h1{margin:0;font-size:20pt;color:#14532D}
+  .pr-logo{width:44px;height:44px;border-radius:12px;background:#FACC15;color:#14532D;font-weight:800;font-size:22pt;display:flex;align-items:center;justify-content:center;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .pr-kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:12px}
+  .pr-kpis div{border:1px solid #DDE5DA;border-radius:8px;padding:6px 8px}
+  .pr-kpis small{display:block;font-size:8.5pt;color:#4B5E52}
+  .pr-kpis b{font-size:12.5pt}
+  .pr-kpis .net{background:#14532D;color:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .pr-kpis .net small{color:#DCFCE7}
+  .pr-two{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:6px}
+  .pr h2{font-size:12pt;margin:10px 0 4px;color:#14532D}
+  .pr table{width:100%;border-collapse:collapse;font-size:9.5pt}
+  .pr td,.pr th{border-bottom:1px solid #E5EBE3;padding:4px 6px;text-align:right;vertical-align:top}
+  .pr th{background:#F0FDF4;font-weight:800;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .pr td small{color:#4B5E52}
+  .pr .due{color:#B45309;font-weight:700}
+  .pr-list tr{break-inside:avoid}
+  .pr-foot{margin-top:14px;font-size:8.5pt;color:#4B5E52;text-align:center}
+}

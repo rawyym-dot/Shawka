@@ -2,7 +2,7 @@
 import * as L from './logic.js';
 import * as DB from './db.js';
 
-const VERSION = '1.7.0';
+const VERSION = '1.8.0';
 const root = document.getElementById('app');
 const sheetRoot = document.getElementById('sheet-root');
 const toastRoot = document.getElementById('toast-root');
@@ -108,6 +108,17 @@ function agoText(ms) {
   return L.fmtShortDate(L.ymd(new Date(ms)));
 }
 
+// ===== رسايل واتساب جاهزة =====
+function waText(b, kind) {
+  const ps = L.payState(b, S.payments), st = S.settings.stadiumName, nm = nameOf(b);
+  const when = `📅 ${L.fmtDate(b.date)}\n🕒 من ${L.fmtHour(b.start)} لـ ${L.fmtHour(b.start + b.hours)}`;
+  if (kind === 'due') return `أهلاً ${nm} 👋\nبنفكّرك إن لسه فيه *${money(ps.remaining)}* متبقي من حجزك في ${st}\n${when}\nشكراً ليك 🙏`;
+  if (kind === 'confirm') return `✅ تم تأكيد حجزك في ${st}\n${when}\n💵 الإجمالي: ${money(ps.total)}${ps.paid ? `\n✔️ اتدفع: ${money(ps.paid)}` : ''}${ps.remaining ? `\n⏳ الباقي: ${money(ps.remaining)}` : ''}\nمستنيينك ⚽`;
+  return `أهلاً ${nm} 👋\nتذكير بحجزك في ${st}\n${when}${ps.remaining > 0 ? `\n💰 المتبقي: ${money(ps.remaining)}` : ''}\nمستنيينك ⚽`;
+}
+const waLink = (phone, text) => `https://wa.me/${phone ? waPhone(phone) : ''}?text=${encodeURIComponent(text)}`;
+const waKind = (b) => (bEndMs(b) <= Date.now() && L.payState(b, S.payments).remaining > 0 ? 'due' : 'remind');
+
 // شكل ثابت للمبلغ وللوقت عشان ميتلخبطوش
 const amtTag = (n, extra = '') => `<span class="amt ${extra}">${I.coin()}${Math.round(Number(n) || 0).toLocaleString('en-US')} <small>${esc(S.settings.currency)}</small></span>`;
 const timeTag = (start, hours, big) => `<span class="tm ${big ? 'big' : ''}">${I.clock(big ? 18 : 15)}<span>${L.fmtHour(start)}</span><i class="arr">←</i><span>${L.fmtHour(start + hours)}</span></span>`;
@@ -199,7 +210,7 @@ function viewHTML() {
   if (S.phase === 'login') return off + loginView();
   if (S.phase === 'blocked') return blockedView();
   if (S.nb) return off + (S.nb.step === 1 ? nbStep1() : nbStep2());
-  const v = { home: homeView, bookings: bookingsView, customers: customersView, expenses: expensesView, reports: reportsView, settings: settingsView, alerts: alertsView }[S.view] || homeView;
+  const v = { home: homeView, cash: cashView, bookings: bookingsView, customers: customersView, expenses: expensesView, reports: reportsView, settings: settingsView, alerts: alertsView }[S.view] || homeView;
   return off + v() + navHTML();
 }
 
@@ -468,7 +479,7 @@ function bookingsView() {
         <div class="small muted" style="margin-top:2px">${L.hoursLabel(b.hours)}${ps.state === 'partial' ? ` · دفع ${money(ps.paid)} · <b style="color:var(--amber)">باقي ${money(ps.remaining)}</b>` : ''}</div>
       </button>
       ${!cancelled ? `<div class="bcard-actions">
-        ${ph ? `<a class="act" href="tel:${esc(ph)}" aria-label="اتصال">${I.phone(19)}<span>اتصال</span></a><a class="act wa" target="_blank" rel="noopener" href="https://wa.me/${waPhone(ph)}" aria-label="واتساب">${I.wa(19)}<span>واتساب</span></a>` : ''}
+        ${ph ? `<a class="act" href="tel:${esc(ph)}" aria-label="اتصال">${I.phone(19)}<span>اتصال</span></a><a class="act wa" target="_blank" rel="noopener" href="${waLink(ph, waText(b, waKind(b)))}" aria-label="تذكير على واتساب">${I.wa(19)}<span>${waKind(b) === 'due' ? 'تذكير بالباقي' : 'تذكير'}</span></a>` : ''}
         ${canEdit() && ps.remaining > 0 ? `<button class="act pay" data-a="openBooking" data-id="${b.id}">${I.money(19)}<span>دفعة</span></button>` : ''}
         <button class="act" data-a="openBooking" data-id="${b.id}">${I.edit(18)}<span>تفاصيل</span></button>
       </div>` : ''}
@@ -697,7 +708,8 @@ async function nbSave(btn) {
     if (!ex && !customerId && countBefore + 1 === Number(s.vipThreshold)) DB.logActivity(me, 'vip', `${cName} حجز ${s.vipThreshold} مرات — تضيفه للمميزين؟`, { personKey: key, detail: 'من صفحة العملاء تقدر تضيفه بدوسة' });
     S.date = nb.date; S.nb = null; S.view = 'home';
     render();
-    toast(ex ? 'اتحفظ التعديل' : 'اتسجل الحجز ✓');
+    if (!ex) openSheet({ type: 'booked', id, live: true });
+    if (ex) toast('اتحفظ التعديل');
   } catch (e) {
     btn.disabled = false; btn.innerHTML = oldLabel;
     if (e instanceof DB.SlotConflict) { nb.step = 1; nb.sel = []; render(); }
@@ -723,12 +735,12 @@ function bookingSheet(id) {
   const cancelled = b.status === 'cancelled';
   const sh = S.sheet;
   const quick = [...new Set([ps.remaining, Math.round(ps.remaining / 2)].filter(x => x > 0))];
-  const msg = encodeURIComponent(`أهلاً ${nameOf(b)} 👋\nتذكير بحجزك في ${S.settings.stadiumName}\n${L.fmtDate(b.date)} من ${L.fmtRange(b.start, b.hours)}${ps.remaining > 0 ? `\nالمتبقي: ${money(ps.remaining)}` : ''}`);
   return `<div class="sheet-head"><h2>${esc(nameOf(b))} ${vip ? '<span class="badge vip">★ مميز</span>' : ''}</h2><button class="icon-btn light" data-a="closeSheet" aria-label="قفل">${I.close(20)}</button></div>
   ${cancelled ? `<div class="card" style="background:var(--red-bg);border-color:var(--red-bg);color:var(--red)"><b>الحجز ده اتلغى</b>${b.cancelReason ? ' · ' + esc(b.cancelReason) : ''}</div>` : ''}
   <div class="card"><div class="between"><b style="font-size:16px">${esc(L.fmtDate(b.date))}</b><span class="badge ${ps.state}">${ps.state === 'paid' ? 'مدفوع' : ps.state === 'partial' ? 'عربون' : 'لم يدفع'}</span></div>
     <div class="muted">${L.fmtRange(b.start, b.hours)} · ${L.hoursLabel(b.hours)}</div>
-    ${phone ? `<div class="row" style="margin-top:10px"><a class="btn ghost sm" href="tel:${esc(phone)}">${I.phone(18)}اتصال</a><a class="btn ghost sm" target="_blank" rel="noopener" href="https://wa.me/${waPhone(phone)}?text=${msg}">${I.wa(18)}واتساب</a><span class="small muted" dir="ltr">${esc(phone)}</span></div>` : ''}
+    ${phone ? `<div class="row" style="margin-top:10px;flex-wrap:wrap"><a class="btn ghost sm" href="tel:${esc(phone)}">${I.phone(18)}اتصال</a><span class="small muted" dir="ltr">${esc(phone)}</span></div>
+    <div class="wa-row">${!cancelled && bEndMs(b) > Date.now() ? `<a class="wa-btn" target="_blank" rel="noopener" href="${waLink(phone, waText(b, 'remind'))}">${I.wa(18)}تذكير بالميعاد</a>` : ''}${!cancelled && ps.remaining > 0 ? `<a class="wa-btn due" target="_blank" rel="noopener" href="${waLink(phone, waText(b, 'due'))}">${I.wa(18)}تذكير بالباقي</a>` : ''}${!cancelled ? `<a class="wa-btn light" target="_blank" rel="noopener" href="${waLink(phone, waText(b, 'confirm'))}">${I.wa(18)}تأكيد الحجز</a>` : ''}</div>` : ''}
   </div>
   <div class="card">
     ${g.map(x => `<div class="kv"><span>${L.hoursLabel(x.count)} ${x.period === 'day' ? 'نهار' : 'ليل'} (${L.fmtHour(x.from, false)}–${L.fmtHour(x.to)})</span><span>${money(x.price * x.count)}</span></div>`).join('')}
@@ -888,6 +900,88 @@ function reportYears() {
   for (let y = 2026; y <= cur; y++) ys.add(y);
   return [...ys].sort((a, b) => b - a);
 }
+// شيت بعد الحجز على طول: تبعت تأكيد للعميل
+function bookedSheet(id) {
+  const b = S.bookings.find(x => x.id === id);
+  if (!b) return `<div class="empty"><div class="spin" style="margin:0 auto 10px"></div>بيحفظ...</div>`;
+  const ps = L.payState(b, S.payments), ph = phoneOf(b);
+  return `<div class="booked-ok"><span class="booked-ic">${I.check(30)}</span><h2>اتسجل الحجز</h2>
+    <div class="muted">${esc(nameOf(b))} · ${esc(L.fmtDate(b.date))}</div><div style="margin:8px 0">${timeTag(b.start, b.hours, true)}</div>${amtTag(ps.total, 'lg')}
+    ${ps.paid ? `<div class="small" style="margin-top:6px;color:var(--g700);font-weight:700">اتدفع ${money(ps.paid)}${ps.remaining ? ` · باقي ${money(ps.remaining)}` : ''}</div>` : ''}</div>
+  ${ph ? `<a class="btn block wa-big" target="_blank" rel="noopener" href="${waLink(ph, waText(b, 'confirm'))}">${I.wa(22)}ابعت تأكيد على واتساب</a>` : `<div class="small muted" style="text-align:center;margin-bottom:10px">مفيش رقم موبايل عشان نبعت تأكيد</div>`}
+  <button class="btn ghost block" style="margin-top:10px" data-a="closeSheet">تمام</button>`;
+}
+
+// ===== خزنة اليوم =====
+function cashView() {
+  const date = S.cashDate || calToday();
+  const pays = S.payments.filter(p => p.date === date).sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
+  const exps = S.expenses.filter(e => e.date === date);
+  const byM = {}; pays.forEach(p => { byM[p.method || 'cash'] = (byM[p.method || 'cash'] || 0) + Number(p.amount || 0); });
+  const total = pays.reduce((t, p) => t + Number(p.amount || 0), 0);
+  const expT = exps.reduce((t, e) => t + Number(e.amount || 0), 0);
+  const cash = (byM.cash || 0) - expT;
+  const bName = (id) => { const b = S.bookings.find(x => x.id === id); return b ? nameOf(b) : '—'; };
+  const hm = (ms) => { if (!ms) return ''; const d = new Date(ms); return L.fmtHour(d.getHours() + d.getMinutes() / 60); };
+  const share = `💰 خزنة ${S.settings.stadiumName} — ${L.fmtDate(date)}\n` + Object.entries(METHODS).filter(([k]) => byM[k]).map(([k, l]) => `${l}: ${money(byM[k])}`).join('\n') + `\nإجمالي المحصّل: ${money(total)}\nالمصاريف: ${money(expT)}\nالكاش اللي في الإيد: ${money(cash)}`;
+  return `<div class="screen">${compactHero('خزنة اليوم', esc(L.fmtDate(date)), '', 'goHome')}
+  <div class="section">${repTabs()}
+    <div class="between" style="margin-bottom:12px"><button class="icon-btn light" data-a="cashDay" data-n="-1" aria-label="اليوم اللي قبله">${I.back(20)}</button>
+      <input type="date" class="input" style="width:auto;height:42px;text-align:center;font-weight:800" data-ch="cashDate" value="${date}" max="${calToday()}" aria-label="اختار اليوم">
+      <button class="icon-btn light" data-a="cashDay" data-n="1" aria-label="اليوم اللي بعده" ${date >= calToday() ? 'disabled' : ''}>${I.next(20)}</button></div>
+    <div class="cashbox"><small>الكاش اللي المفروض في الإيد</small><b>${money(cash)}</b><span>كاش اتحصّل ${money(byM.cash || 0)} − مصاريف ${money(expT)}</span></div>
+    <div class="grid2" style="margin-top:12px">${Object.entries(METHODS).map(([k, l]) => `<div class="kpi"><small>${l}</small><strong style="color:${byM[k] ? 'var(--g700)' : 'var(--muted)'}">${money(byM[k] || 0)}</strong></div>`).join('')}</div>
+    <div class="grid2" style="margin-top:10px"><div class="kpi dark"><small>إجمالي المحصّل</small><strong>${money(total)}</strong></div><div class="kpi"><small>المصاريف</small><strong style="color:var(--red)">${money(expT)}</strong></div></div>
+    <div class="card" style="margin-top:12px"><h3>الفلوس اللي دخلت (${pays.length})</h3>${pays.length ? pays.map(p => `<button class="kv cashrow" data-a="openBooking" data-id="${esc(p.bookingId)}"><span><b>${esc(bName(p.bookingId))}</b> <span class="small muted">· ${METHODS[p.method] || 'كاش'}${p.createdAtMs ? ' · ' + hm(p.createdAtMs) : ''}${p.createdByName ? ' · ' + esc(p.createdByName) : ''}</span></span>${amtTag(p.amount)}</button>`).join('') : '<div class="small muted">مفيش فلوس دخلت اليوم ده</div>'}</div>
+    <div class="card"><h3>المصاريف (${exps.length})</h3>${exps.length ? exps.map(e => `<div class="kv"><span>${esc(e.category)}${e.note ? ` <span class="small muted">· ${esc(e.note)}</span>` : ''}</span><b style="color:var(--red)">${money(e.amount)}</b></div>`).join('') : '<div class="small muted">مفيش مصاريف اليوم ده</div>'}</div>
+    <a class="btn block wa-big" style="margin-top:12px" target="_blank" rel="noopener" href="${waLink('', share)}">${I.wa(20)}ابعت ملخص الخزنة على واتساب</a>
+  </div></div>`;
+}
+function repTabs() { return `<div class="seg" style="margin-bottom:12px">${[['reports', 'التقارير'], ['cash', 'خزنة اليوم']].map(([k, l]) => `<button data-a="go" data-v="${k}" aria-pressed="${S.view === k}">${l}</button>`).join('')}</div>`; }
+
+// ===== التقرير الشهري PDF =====
+function pdfSheet() {
+  const ym = S.pdfMonth || calToday().slice(0, 7);
+  const [y, m] = ym.split('-').map(Number);
+  return `<div class="sheet-head"><h2>تقرير شهري PDF</h2><button class="icon-btn light" data-a="closeSheet" aria-label="قفل">${I.close(20)}</button></div>
+  <div class="between" style="margin-bottom:14px"><button class="icon-btn light" data-a="pdfMonth" data-n="-1" aria-label="الشهر اللي فات">${I.back(20)}</button><b style="font-size:18px">${L.monthName(m - 1)} ${y}</b><button class="icon-btn light" data-a="pdfMonth" data-n="1" aria-label="الشهر الجاي">${I.next(20)}</button></div>
+  <div class="small muted" style="margin-bottom:12px">هيفتحلك شاشة الطباعة. اختار منها «حفظ كـ PDF» (Save as PDF) عشان يتحفظ ملف تبعته أو تحتفظ بيه.</div>
+  <button class="btn primary block" data-a="makePdf">${I.download()}اعمل التقرير</button>`;
+}
+function buildMonthReport(ym) {
+  const [y, m] = ym.split('-').map(Number);
+  const [from, to] = monthRange(ym);
+  const s = S.settings;
+  const bs = L.activeBookings(S.bookings).filter(b => b.date >= from && b.date <= to).sort((a, b) => a.date.localeCompare(b.date) || a.start - b.start);
+  const sum = L.periodSummary(from, to, S.bookings, S.payments, S.expenses);
+  const pays = S.payments.filter(p => p.date >= from && p.date <= to);
+  const byM = {}; pays.forEach(p => { byM[p.method || 'cash'] = (byM[p.method || 'cash'] || 0) + Number(p.amount || 0); });
+  const exps = S.expenses.filter(e => e.date >= from && e.date <= to).sort((a, b) => a.date.localeCompare(b.date));
+  const byC = {}; exps.forEach(e => { byC[e.category] = (byC[e.category] || 0) + Number(e.amount || 0); });
+  const cancelled = S.bookings.filter(b => b.status === 'cancelled' && b.date >= from && b.date <= to).length;
+  const mo = (n) => Math.round(Number(n) || 0).toLocaleString('en-US') + ' ' + esc(s.currency);
+  const rows = bs.map((b, i) => { const ps = L.payState(b, S.payments); return `<tr><td>${i + 1}</td><td>${esc(L.fmtShortDate(b.date))}<br><small>${L.dayName(b.date)}</small></td><td>${L.fmtHour(b.start)} – ${L.fmtHour(b.start + b.hours)}</td><td>${esc(nameOf(b))}</td><td>${mo(ps.total)}</td><td>${mo(ps.paid)}</td><td class="${ps.remaining ? 'due' : ''}">${ps.remaining ? mo(ps.remaining) : '✓'}</td></tr>`; }).join('');
+  const now = new Date();
+  return `<div class="pr">
+    <div class="pr-head"><div><h1>${esc(s.stadiumName)}</h1><div>تقرير شهر ${L.monthName(m - 1)} ${y}</div></div><div class="pr-logo">ش</div></div>
+    <div class="pr-kpis">
+      <div><small>عدد الحجوزات</small><b>${sum.count}</b></div><div><small>الساعات (نهار / ليل)</small><b>${sum.dayHours} / ${sum.nightHours}</b></div>
+      <div><small>قيمة الحجوزات</small><b>${mo(sum.revenue)}</b></div><div><small>اتحصّل فعلاً</small><b>${mo(sum.collected)}</b></div>
+      <div><small>المصاريف</small><b>${mo(sum.expenses)}</b></div><div class="net"><small>الصافي</small><b>${mo(sum.net)}</b></div>
+      <div><small>لسه عند الناس</small><b>${mo(sum.remaining)}</b></div><div><small>حجوزات اتلغت</small><b>${cancelled}</b></div>
+    </div>
+    <div class="pr-two">
+      <div><h2>التحصيل حسب طريقة الدفع</h2><table>${Object.entries(METHODS).map(([k, l]) => `<tr><td>${l}</td><td>${mo(byM[k] || 0)}</td></tr>`).join('')}</table></div>
+      <div><h2>المصاريف حسب البند</h2><table>${Object.keys(byC).length ? Object.entries(byC).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${mo(v)}</td></tr>`).join('') : '<tr><td>مفيش مصاريف</td><td></td></tr>'}</table></div>
+    </div>
+    <h2>الحجوزات (${bs.length})</h2>
+    <table class="pr-list"><thead><tr><th>#</th><th>التاريخ</th><th>الوقت</th><th>الاسم</th><th>الإجمالي</th><th>اتدفع</th><th>الباقي</th></tr></thead><tbody>${rows || '<tr><td colspan="7">مفيش حجوزات</td></tr>'}</tbody></table>
+    <h2>المصاريف (${exps.length})</h2>
+    <table class="pr-list"><thead><tr><th>التاريخ</th><th>البند</th><th>التفاصيل</th><th>المبلغ</th></tr></thead><tbody>${exps.map(e => `<tr><td>${esc(L.fmtShortDate(e.date))}</td><td>${esc(e.category)}</td><td>${esc(e.note || '')}</td><td>${mo(e.amount)}</td></tr>`).join('') || '<tr><td colspan="4">مفيش مصاريف</td></tr>'}</tbody></table>
+    <div class="pr-foot">اتعمل من تطبيق ${esc(s.stadiumName)} · ${now.getDate()} ${L.monthName(now.getMonth())} ${now.getFullYear()}</div>
+  </div>`;
+}
+
 function reportsView() {
   const [from, to] = reportRange();
   if (needsArchive(from) && S.arch.state === 'none') ensureArchive().catch(() => {});
@@ -913,8 +1007,9 @@ function reportsView() {
   const top = {};
   L.activeBookings(S.bookings).filter(b => b.date >= from && b.date <= to).forEach(b => { const k = keyOf(b); top[k] = top[k] || { n: 0, name: nameOf(b), vip: vipOf(b.customerId) }; top[k].n++; });
   const topList = Object.values(top).sort((a, b) => b.n - a.n).slice(0, 5);
-  return `<div class="screen">${compactHero('التقارير', '', '', 'goHome')}
-  <div class="section">
+  return `<div class="screen">${compactHero('التقارير', '', `<button class="icon-btn" data-a="openPdf" aria-label="تقرير شهري PDF">${I.download(20)}</button>`, 'goHome')}
+  <div class="section">${repTabs()}
+    <button class="pdf-cta" data-a="openPdf">${I.download(20)}<span>تقرير شهري PDF<small>كل حجوزات ومصاريف الشهر في ملف واحد</small></span></button>
     <div class="chips" style="margin-bottom:8px">${[['today', 'النهارده'], ['week', 'الأسبوع'], ['month', 'الشهر'], ['lastmonth', 'الشهر اللي فات'], ['year', 'السنة دي'], ['all', 'كل السنين']].map(([k, l]) => `<button class="chip" style="height:36px" data-a="rep" data-r="${k}" aria-pressed="${S.rep === k}">${l}</button>`).join('')}</div>
     <div class="chips" style="margin-bottom:12px">${reportYears().map(y => `<button class="chip" style="height:32px" data-a="rep" data-r="y:${y}" aria-pressed="${S.rep === 'y:' + y}">${y}</button>`).join('')}</div>
     ${needsArchive(from) ? archNote('حمّل البيانات القديمة') : ''}
@@ -1046,6 +1141,8 @@ function systemNotify(a) {
 function sheetHTML() {
   const sh = S.sheet;
   if (sh.type === 'booking') return bookingSheet(sh.id);
+  if (sh.type === 'booked') return bookedSheet(sh.id);
+  if (sh.type === 'pdf') return pdfSheet();
   if (sh.type === 'customer') return customerSheet(sh.id);
   if (sh.type === 'person') return personSheet(sh.key);
   if (sh.type === 'addCustomer') return addCustomerSheet();
@@ -1249,6 +1346,20 @@ const A = {
     else if (a.customerId && custById(a.customerId)) openSheet({ type: 'customer', id: a.customerId });
   },
   alertTab: (d) => { S.alertTab = d.t; render(); },
+  cashDay: (d) => { const cur = S.cashDate || calToday(); const n = L.addDays(cur, Number(d.n)); if (n > calToday()) return; S.cashDate = n; if (needsArchive(n)) ensureArchive().catch(() => {}); render(); },
+  openPdf: () => openSheet({ type: 'pdf' }),
+  pdfMonth: (d) => { S.pdfMonth = shiftMonth(S.pdfMonth || calToday().slice(0, 7), Number(d.n)); renderSheet(); },
+  makePdf: async (d, el) => {
+    const ym = S.pdfMonth || calToday().slice(0, 7);
+    if (needsArchive(monthRange(ym)[0])) { el.disabled = true; el.textContent = 'بيجيب بيانات الشهر...'; try { await ensureArchive(); } catch (e) { el.disabled = false; return; } }
+    let pr = document.getElementById('print-root');
+    if (!pr) { pr = document.createElement('div'); pr.id = 'print-root'; document.body.appendChild(pr); }
+    pr.innerHTML = buildMonthReport(ym);
+    closeSheet();
+    const old = document.title; document.title = `تقرير ${S.settings.stadiumName} ${ym}`;
+    setTimeout(() => { window.print(); setTimeout(() => { document.title = old; }, 1000); }, 150);
+  },
+  closeSheetSoon: () => { setTimeout(closeSheet, 400); },
   readAll: () => { markRead(S.alerts.map(a => a.id)); render(); },
 };
 
@@ -1260,6 +1371,7 @@ const IN = {
   custQ: (v) => { S.custQ = v; render(); },
 };
 const CH = {
+  cashDate: (v) => { if (v) { S.cashDate = v > calToday() ? calToday() : v; if (needsArchive(S.cashDate)) ensureArchive().catch(() => {}); render(); } },
   nbDate: (v) => { if (v) { S.nb.date = v; S.nb.sel = []; S.nb.mStart = S.nb.mEnd = null; render(); centerStrip('nbDate', true); } },
   nbFrom: (v) => { const nb = S.nb; nb.mStart = v === '' ? null : Number(v); if (nb.mStart != null && (nb.mEnd == null || nb.mEnd <= nb.mStart)) { const r = L.opRange(S.settings); nb.mEnd = Math.min(r.end, nb.mStart + Number(S.settings.defaultHours || 2)); } render(); },
   nbTo: (v) => { S.nb.mEnd = v === '' ? null : Number(v); render(); },
